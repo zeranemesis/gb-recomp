@@ -349,11 +349,28 @@ impl Toast {
         fill(dots, w, x - size, y - size, tw + 2 * size, th + 2 * size, GOLD);
         fill(dots, w, x, y, tw, th, BLACK);
         match badges.get(&self.badge) {
-            Some(Some((bw, b))) => paste(dots, w, [x + 4 * size, y + 4 * size, 32 * size, 32 * size], b, *bw),
+            // It turns twice on itself.
+            Some(Some((bw, b))) => { let bs = ((32 * size) as f32 * (slow(self.at.saturating_sub(Self::MOVE / 2), 50) * std::f32::consts::TAU).cos().abs()) as i32; paste(dots, w, [x + 20 * size - bs / 2, y + 4 * size, bs, 32 * size], b, *bw); }
             _ => letter(dots, w, x + 8 * size, y + 8 * size, STAR, GOLD, 3 * size),
         }
         for (t, dy, c) in [(&self.title, 9, GOLD), (&self.text, 23, WHITE)] {
             for (k, ch) in fitted(t, n, Some(self.at)).chars().enumerate() { letter(dots, w, x + (42 + k as i32 * 8) * size, y + dy * size, fold(ch), c, size); }
+        }
+        // A light crosses it, and stars fly out of the badge.
+        let gleam = x + (self.at as i32 - Self::MOVE as i32) * 9 * size;
+        let tall = (dots.len() / w) as i32;
+        for j in (-y).max(0)..th.min(tall - y) {
+            let row = (y + j) as usize * w;
+            let at = |v: i32| row + v.clamp(x.max(0), (x + tw).min(wide)) as usize;
+            for c in &mut dots[at(gleam - j)..at(gleam - j + 14 * size)] { *c = blend(*c, WHITE, 90); }
+        }
+        let t = slow(self.at.saturating_sub(Self::MOVE), 45);
+        if t > 0.0 && t < 0.98 {
+            for k in 0..12 {
+                let (sin, cos) = (k as f32 * std::f32::consts::TAU / 12.0).sin_cos();
+                let far = t * (if k % 2 == 0 { 70 } else { 46 } * size) as f32;
+                letter(dots, w, x + 16 * size + (cos * far) as i32, y + 16 * size + (sin * far) as i32, STAR, if k % 2 == 0 { GOLD } else { WHITE }, size);
+            }
         }
         self.at += 1;
         self.at < 2 * Self::MOVE + Self::STAY
@@ -378,6 +395,8 @@ pub fn chime(up: bool, rate: u32) -> Vec<[i16; 2]> {
 
 /// From 0 to 1, slower and slower.
 fn slow(at: u32, n: u32) -> f32 { let t = 1.0 - (at as f32 / n as f32).min(1.0); 1.0 - t * t * t }
+/// Size of the `k`th picture of a page opened `open` pictures ago: one after the other, each a little too large before it settles.
+fn pop(open: u32, k: usize) -> f32 { let t = ((open as f32 - k as f32 * 2.0) / 16.0).clamp(0.0, 1.0) - 1.0; 1.0 + 2.7 * t * t * t + 1.7 * t * t }
 fn between(a: [i32; 4], b: [i32; 4], t: f32) -> [i32; 4] { std::array::from_fn(|k| a[k] + ((b[k] - a[k]) as f32 * t).round() as i32) }
 
 /// Over the game: the picture shrinks into a card when a state is saved, and grows out of it when it comes back.
@@ -501,7 +520,7 @@ fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick
 }
 
 /// The achievements of the game by their badges: in grey until they are won.
-struct Trophies { at: usize, tick: u32, glide: f32 }
+struct Trophies { at: usize, tick: u32, /** Pictures since it opened. */ open: u32, glide: f32 }
 impl Trophies {
     const WIDE: usize = 7;
     fn draw(&self, s: &mut Screen, book: &Book, art: &Pictures) {
@@ -514,14 +533,16 @@ impl Trophies {
             let grow = if on { (slow(self.tick, 10) * 9.0) as i32 } else { 0 };
             // Badges are 64 dots wide: twice that keeps them sharp.
             let (x, y) = ((72 + (k % Self::WIDE) as i32 * 72) * D, 58 * D + (((k / Self::WIDE) as f32 - self.glide) * 72.0 * D as f32) as i32);
-            let (x, y, size) = (x - grow, y - grow, 64 * D + 2 * grow);
+            let size = ((64 * D + 2 * grow) as f32 * pop(self.open, k - from)) as i32;
+            if size < 8 { continue; }
+            let (x, y) = (x + 32 * D - size / 2, y + 32 * D - size / 2);
             let edge = if on { 6 } else { 3 };
             let light = blend(if t.got { GOLD } else { GREY }, WHITE, if on { (70.0 + 70.0 * (self.tick as f32 * 0.08).sin()) as u32 } else { 0 });
             fill(s, PW, x - edge, y - edge, size + 2 * edge, size + 2 * edge, if on || t.got { light } else { EDGE });
             match picture(&t.badge) {
                 Some((w, d)) if t.got => paste(s, PW, [x, y, size, size], d, *w),
                 Some((w, d)) => { let grey: Vec<u32> = d.iter().map(|c| ((c >> 16 & 255) * 2 + (c >> 8 & 255) * 5 + (c & 255)) / 16 * 0x010101).collect(); paste(s, PW, [x, y, size, size], &grey, *w); }
-                None => { fill(s, PW, x, y, size, size, PANEL); letter(s, PW, x + size / 2 - 32, y + size / 2 - 32, STAR, if t.got { GOLD } else { EDGE }, 8); }
+                None => { fill(s, PW, x, y, size, size, PANEL); letter(s, PW, x + size / 4, y + size / 4, STAR, if t.got { GOLD } else { EDGE }, size / 16); }
             }
         }
         // The game and how much of it is done, over the top of the badges.
@@ -533,7 +554,7 @@ impl Trophies {
         text(s, 56, 8, &fitted(&book.title, 70, Some(self.tick)), GOLD);
         text(s, 56, 21, &format!("{got} SUCCES SUR {all}   {} POINTS SUR {}", points(true), points(false)), PALE);
         round(s, 56, 35, 572, 8, 4, EDGE);
-        if got > 0 { round(s, 56, 35, (572 * got / all).max(8) as i32, 8, 4, GOLD); }
+        if got > 0 { round(s, 56, 35, (572.0 * got as f32 / all as f32 * slow(self.open, 60)).max(8.0) as i32, 8, 4, GOLD); }
         // The chosen one, below.
         rect(s, 0, 276, W as i32, 84, BLACK);
         rect(s, 0, 276, W as i32, 1, GOLD);
@@ -561,6 +582,7 @@ impl Pause {
             t.tick += 1;
             let (at, last) = (t.at, book.list.len().saturating_sub(1));
             t.at = if i.page_down { (at + 3 * Trophies::WIDE).min(last) } else if i.page_up { at.saturating_sub(3 * Trophies::WIDE) } else { walk(at.min(last), last + 1, Trophies::WIDE, i) };
+            t.open += 1;
             t.glide += (first(t.at, last + 1, Trophies::WIDE) as f32 - t.glide) * 0.25;
             if t.at != at { t.tick = 0; }
             if i.back { self.trophies = None; }
@@ -579,7 +601,7 @@ impl Pause {
             match self.at {
                 0 => return Choice::Resume,
                 1 | 2 => { self.picker = Some(Picker::new(self.at == 1, self.slot)); return Choice::Stay; }
-                3 => { if !book.list.is_empty() { self.trophies = Some(Trophies { at: 0, tick: 0, glide: 0.0 }); } }
+                3 => { if !book.list.is_empty() { self.trophies = Some(Trophies { at: 0, tick: 0, open: 0, glide: 0.0 }); } }
                 4 => self.settings = Some(Settings::new()),
                 5 => return Choice::Reset,
                 _ => return Choice::Quit,
@@ -707,6 +729,8 @@ fn cartridge(s: &mut Screen, [x, y, w, h]: [i32; 4], kind: usize, name: &str) {
     curved(s, [x, y, cw, ch], 10, body);
     for k in 0..4 { fill(s, PW, x + cw / 4, y + 5 + k * 4, cw / 2, 2, ink); }
     let (lx, ly, lw, lh) = (x + 10, y + 24, cw - 20, ch - 36);
+    // Too small to be read while it comes.
+    if lh < 32 || lw < 32 { return; }
     curved(s, [lx, ly, lw, lh], 6, 0xF0EEE6);
     fill(s, PW, lx, ly + 6, lw, 5, CONSOLE[kind]);
     let lines = wrapped(name.split(" (").next().unwrap_or(name), (lw as usize / 16).max(1));
@@ -736,6 +760,8 @@ pub struct Launcher {
     view: View, pub status: String, pub tick: u32,
     /// Ticks since the selection last moved.
     pub still: u32,
+    /// Pictures since the tab, or the page of mods, was opened.
+    open: u32,
     /// First rows shown, games then mods, on their way.
     slide: f32, turn: f32,
     mood: Mood,
@@ -762,7 +788,7 @@ fn folders(p: &Path) -> Vec<String> {
 
 impl Launcher {
     pub fn new(cfg: Config, games: Vec<Game>) -> Launcher {
-        let mut l = Launcher { cfg, games, mods: PathBuf::new(), shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, slide: 0.0, turn: 0.0, mood: mood(None, 0) };
+        let mut l = Launcher { cfg, games, mods: PathBuf::new(), shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, open: 0, slide: 0.0, turn: 0.0, mood: mood(None, 0) };
         l.filter();
         if l.games.is_empty() { l.browse(); }
         l
@@ -796,7 +822,7 @@ impl Launcher {
     pub fn found(&mut self, r: Result<Mods, String>) {
         let View::Mods { page, at, .. } = &mut self.view else { return };
         if !page.list.is_empty() { return; }
-        self.turn = 0.0;
+        (self.turn, self.open) = (0.0, 0);
         match r { Ok(p) => (*page, *at) = (p, 0), Err(why) => { self.status = why; self.view = View::List; } }
     }
     fn played(&mut self, id: String) {
@@ -815,6 +841,7 @@ impl Launcher {
     pub fn update(&mut self, i: &Input) -> Order {
         self.tick = self.tick.wrapping_add(1);
         self.still = self.still.saturating_add(1);
+        self.open = self.open.saturating_add(1);
         self.slide += (first(self.at, self.shown.len(), COLUMNS) as f32 - self.slide) * 0.25;
         if let View::Mods { page, at, .. } = &self.view { self.turn += (first(*at, page.list.len(), MODS) as f32 - self.turn) * 0.25; }
         match &mut self.view {
@@ -884,7 +911,7 @@ impl Launcher {
                 if i.erase { self.search.pop(); self.filter(); }
                 if !i.text.is_empty() { self.search += &i.text; self.at = 0; self.filter(); }
                 if i.page_down { self.tab = (self.tab + 1) % TABS.len(); } else if i.page_up { self.tab = (self.tab + TABS.len() - 1) % TABS.len(); }
-                if self.tab != tab { (self.at, self.slide) = (0, 0.0); self.filter(); return Order::Nothing; }
+                if self.tab != tab { (self.at, self.slide, self.open) = (0, 0.0, 0); self.filter(); return Order::Nothing; }
                 self.at = walk(self.at, last + 1, COLUMNS, i);
                 if self.at != at { self.still = 0; }
                 if i.ok && !self.shown.is_empty() { self.status.clear(); self.view = View::Actions(0); }
@@ -910,8 +937,9 @@ impl Launcher {
             let g = &self.games[self.shown[k]];
             let on = k == self.at;
             let (cx, cy) = ((8 + (k % COLUMNS) as i32 * 99 + 48) * D, 60 * D + (((k / COLUMNS) as f32 - self.slide) * 89.0 * D as f32) as i32 + 43 * D);
-            let grow = if on { 1.0 + 0.13 * slow(self.still, 12) } else { 1.0 };
+            let grow = if on { 1.0 + 0.13 * slow(self.still, 12) } else { 1.0 } * if matches!(self.view, View::List) { pop(self.open, k.saturating_sub(from)) } else { 1.0 };
             let (tw, th) = ((92.0 * D as f32 * grow) as i32, (82.0 * D as f32 * grow) as i32);
+            if th < 24 { continue; }
             let place = [cx - tw / 2, cy - th / 2, tw, th];
             // Its edge breathes.
             let edge = on.then(|| blend(color, WHITE, (64.0 + 64.0 * (self.tick as f32 * 0.08).sin()) as u32));
@@ -987,7 +1015,9 @@ impl Launcher {
                     let (i, on) = (&page.list[k], k == *at);
                     let grow = if on { slow(self.still, 10) * 8.0 } else { 0.0 } as i32;
                     let (x, y) = ((14 + (k % MODS) as i32 * 124) * D, 56 * D + (((k / MODS) as f32 - self.turn) * 92.0 * D as f32) as i32);
-                    let place = [x - grow, y - grow, 116 * D + 2 * grow, 74 * D + 2 * grow];
+                    let (pw, ph) = { let p = pop(self.open, k.saturating_sub(from)); (((116 * D + 2 * grow) as f32 * p) as i32, ((74 * D + 2 * grow) as f32 * p) as i32) };
+                    if ph < 24 { continue; }
+                    let place = [x + 58 * D - pw / 2, y + 37 * D - ph / 2, pw, ph];
                     match picture(&i.picture) { Some(p) => framed(s, place, p, on.then_some(GOLD)), None => { if on { curved(s, [place[0] - 4, place[1] - 4, place[2] + 8, place[3] + 8], 12, GOLD); } curved(s, place, 8, PANEL); } }
                     let name = fitted(&i.name, 14, on.then_some(self.still));
                     let (tx, ty) = (x / D + 58 - name.chars().count() as i32 * 4, y / D + 79);
@@ -1161,6 +1191,8 @@ mod tests {
         let art: Pictures = [("/a", 1), ("0/Metroid II", 300), ("1/Zelda", 20)].into_iter().map(|(n, w)| (n.to_string(), Some((w, vec![0xABCDEF; 300])))).collect();
         assert_eq!([0, 4, 6, 8, 299].map(|at| first(at, 300, 3)), [0, 0, 1, 1, 97]);
         l.games[0].entry.name = "Une très longue ligne ~ qui dépasse largement la place prévue [!] 日本".into();
+        assert_eq!([(0, 0), (6, 3), (99, 0)].map(|(o, k)| (pop(o, k) * 100.0).round()), [0.0, 0.0, 100.0]);
+        assert!((0..60).any(|o| pop(o, 0) > 1.05));
         let mut windows = 0;
         for k in 0..600 {
             let i = Input { ok: k % 7 == 0, down: k % 3 == 0, menu: k % 41 == 0, back: k % 23 == 0, right: k % 11 == 0, ..Default::default() };
