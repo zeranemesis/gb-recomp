@@ -1,6 +1,6 @@
 //! RetroAchievements over the network, on a thread of its own: the game never waits for the server.
 //! Only the "softcore" mode is claimed: saved states and going back in time are allowed there.
-use crate::{console::Console, png, ra::{md5, Book, Json}, ui::{Badges, Config, Toast, Waiting}, zip::Entry};
+use crate::{console::Console, image, mods::code, ra::{md5, Book, Json}, ui::{Pictures, Config, Toast, Waiting}, zip::Entry};
 use std::{collections::VecDeque, ffi::c_void, ptr::null, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 const HOST: &str = "retroachievements.org";
@@ -24,7 +24,7 @@ extern "system" {
 struct Handle(Ptr);
 impl Drop for Handle { fn drop(&mut self) { if !self.0.is_null() { unsafe { WinHttpCloseHandle(self.0); } } } }
 /// What a server answers, always over TLS: posts `body`, or only reads.
-fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> {
+pub fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let some = |h: Ptr| (!h.is_null()).then_some(Handle(h));
     let (agent, host, path, verb) = (wide(AGENT), wide(host), wide(path), wide(if body.is_some() { "POST" } else { "GET" }));
@@ -50,7 +50,6 @@ fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> {
 pub fn mods(path: &str) -> Option<Vec<u8>> { ask(MODS, path, None) }
 /// A request to the server; what it refuses says why.
 fn request(fields: &[(&str, &str)]) -> Result<Json, String> {
-    let code = |t: &str| t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     let body = fields.iter().map(|(k, v)| format!("{k}={}", code(v))).collect::<Vec<_>>().join("&");
     let answer = ask(HOST, "/dorequest.php", Some(&body)).ok_or("SERVEUR INJOIGNABLE")?;
     let j = Json::read(&String::from_utf8_lossy(&answer)).ok_or("REPONSE ILLISIBLE")?;
@@ -94,19 +93,19 @@ fn work(jobs: Receiver<Job>, news: Sender<News>) {
                 // Kept for later unless the server has it.
                 match request(&f) { Err(e) if !e.starts_with("User already has") => continue, _ => News::Awarded(w) }
             }
-            Job::Badge(name) => { let p = ask(IMAGES, &format!("/Badge/{name}.png"), None).and_then(|d| png::read(&d)).map(|(w, _, d)| (w, d)); News::Badge(name, p) }
+            Job::Badge(name) => { let p = ask(IMAGES, &format!("/Badge/{name}.png"), None).and_then(|d| image::read(&d)); News::Badge(name, p) }
             Job::Ping { user, token, game, hash } => { let _ = request(&[("r", "ping"), ("u", &user), ("t", &token), ("g", &game.to_string()), ("h", "0"), ("x", &hash)]); continue; }
         };
         if news.send(n).is_err() { return; }
     }
 }
 
-pub struct Ra { to: Sender<Job>, from: Receiver<News>, turn: u32, hash: String, pub book: Book, pub badges: Badges, pub toasts: VecDeque<Toast>, beat: Instant }
+pub struct Ra { to: Sender<Job>, from: Receiver<News>, turn: u32, hash: String, pub book: Book, pub badges: Pictures, pub toasts: VecDeque<Toast>, beat: Instant }
 impl Ra {
     pub fn start() -> Ra {
         let ((to, jobs), (news, from)) = (channel(), channel());
         std::thread::spawn(move || work(jobs, news));
-        Ra { to, from, turn: 0, hash: String::new(), book: Book::default(), badges: Badges::new(), toasts: VecDeque::new(), beat: Instant::now() }
+        Ra { to, from, turn: 0, hash: String::new(), book: Book::default(), badges: Pictures::new(), toasts: VecDeque::new(), beat: Instant::now() }
     }
     fn send(&self, j: Job) { let _ = self.to.send(j); }
     /// A game starts.

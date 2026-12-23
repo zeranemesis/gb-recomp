@@ -113,8 +113,14 @@ pub enum Pick { Play(PathBuf), Ask(Ask) }
 /// To GameBanana: the mods of the game, the files of a mod, one of them (number, name of the mod, name of the file).
 #[derive(Clone, PartialEq, Debug)]
 pub enum Ask { Mods, Files(u32, String), Install(u32, String, String) }
+/// `picture`: its path at GameBanana, or nothing.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Page { pub title: String, pub list: Vec<(String, Pick)> }
+pub struct Item { pub name: String, pub pick: Pick, pub picture: String }
+#[derive(Clone, PartialEq, Debug)]
+pub struct Page { pub title: String, pub list: Vec<Item> }
+fn line(name: String, pick: Pick) -> Item { Item { name, pick, picture: String::new() } }
+/// Text as part of an address.
+pub fn code(t: &str) -> String { t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 
 /// Patches at hand: `Game.ips` or `Game - Name.bps` beside the game, or anything in its own folder below `dir`.
 pub fn local(e: &Entry, dir: &Path) -> Page {
@@ -122,8 +128,8 @@ pub fn local(e: &Entry, dir: &Path) -> Page {
     let stem = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let mut all = look(&dir.join(e.id()));
     all.extend(look(e.file().parent().unwrap_or(Path::new(""))).into_iter().filter(|p| stem(p).strip_prefix(e.name.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(" - "))));
-    let mut list: Vec<_> = all.into_iter().map(|p| (stem(&p), Pick::Play(p))).collect();
-    list.push(("CHERCHER SUR GAMEBANANA".into(), Pick::Ask(Ask::Mods)));
+    let mut list: Vec<_> = all.into_iter().map(|p| line(stem(&p), Pick::Play(p))).collect();
+    list.push(line("CHERCHER SUR GAMEBANANA".into(), Pick::Ask(Ask::Mods)));
     Page { title: "JOUER AVEC UN MOD".into(), list }
 }
 
@@ -148,14 +154,18 @@ fn safe(name: &str) -> String { let t: String = name.chars().filter(|c| c.is_alp
 /// Runs away from the window: every step may take a while. `get`: a page of GameBanana.
 pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Page, String> {
     let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d))).ok_or("GAMEBANANA NE REPOND PAS".to_string());
-    let records = |j: &Json| -> Vec<(String, u32)> { j.at("_aRecords").list().iter().map(|r| (r.at("_sName").text().to_string(), r.at("_idRow").num())).filter(|r| r.1 != 0).collect() };
+    let picture = |r: &Json| r.at("_aPreviewMedia").at("_aImages").list().first().and_then(|i| {
+        let file = match i.at("_sFile220").text() { "" => i.at("_sFile").text(), f => f };
+        Some(format!("{}/{file}", i.at("_sBaseUrl").text().strip_prefix("https://images.gamebanana.com")?))
+    }).unwrap_or_default();
+    let records = |j: &Json| -> Vec<(String, u32, String)> { j.at("_aRecords").list().iter().map(|r| (r.at("_sName").text().to_string(), r.at("_idRow").num(), picture(r))).filter(|r| r.1 != 0).collect() };
     match ask {
         Ask::Mods => {
             let name = words(&e.name);
-            let query: String = name.join(" ").bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+            let query = code(&name.join(" "));
             let games = api(&format!("Util/Search/Results?_sModelName=Game&_sOrder=best_match&_sSearchString={query}&_nPage=1&_nPerpage=50"))?;
             let mut list = vec![];
-            for (_, id) in records(&games).iter().filter(|g| about(&g.0, &name)).take(3) {
+            for (_, id, _) in records(&games).iter().filter(|g| about(&g.0, &name)).take(3) {
                 // shortcut: the 200 latest mods of a game, ask for more pages if one ever has more.
                 for page in 1..=4 {
                     let l = records(&api(&format!("Mod/Index?_nPerpage=50&_nPage={page}&_aFilters%5BGeneric_Game%5D={id}"))?);
@@ -165,7 +175,7 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
                 }
             }
             if list.is_empty() { return Err("AUCUN MOD DE CE JEU SUR GAMEBANANA".into()); }
-            Ok(Page { title: "MODS DE GAMEBANANA".into(), list: list.into_iter().map(|(n, id)| (n.clone(), Pick::Ask(Ask::Files(id, n)))).collect() })
+            Ok(Page { title: "MODS DE GAMEBANANA".into(), list: list.into_iter().map(|(n, id, picture)| Item { name: n.clone(), pick: Pick::Ask(Ask::Files(id, n)), picture }).collect() })
         }
         Ask::Files(id, title) => {
             let page = api(&format!("Mod/{id}/DownloadPage"))?;
@@ -173,7 +183,7 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
             let list: Vec<_> = page.at("_aFiles").list().iter().filter(|f| f.at("_sAvResult").text() == "clean").filter_map(|f| {
                 let (name, id) = (f.at("_sFile").text(), f.at("_idRow").num());
                 let useful = is_patch(name) || name.to_ascii_lowercase().ends_with(".zip") && get(&format!("/apiv11/File/{id}/RawFileList")).is_some_and(|l| String::from_utf8_lossy(&l).lines().any(is_patch));
-                useful.then(|| (format!("{} KO {name}", f.at("_nFilesize").num().div_ceil(1024)), Pick::Ask(Ask::Install(id, title.clone(), name.into()))))
+                useful.then(|| line(format!("{} KO {name}", f.at("_nFilesize").num().div_ceil(1024)), Pick::Ask(Ask::Install(id, title.clone(), name.into()))))
             }).collect();
             if list.is_empty() { return Err("PAS DE PATCH IPS, BPS OU UPS DANS CE MOD".into()); }
             Ok(Page { title: format!("TELECHARGER: {title}"), list })
@@ -230,7 +240,7 @@ mod tests {
         let e = Entry { name: "Pokemon - Emerald Version (USA, Europe)".into(), kind: 2, place: Place::File("x.gba".into()), patch: None };
         let get = |p: &str| Some(match p {
             p if p.contains("Search") => { assert!(p.contains("=pokemon%20emerald&")); r#"{"_aRecords":[{"_idRow":1,"_sName":"Pokémon Emerald"},{"_idRow":2,"_sName":"Pokemon Emerald 2"}]}"# }
-            p if p.contains("Mod/Index") => { assert!(p.ends_with("=1")); r#"{"_aRecords":[{"_idRow":7,"_sName":"Mon mod"}]}"# }
+            p if p.contains("Mod/Index") => { assert!(p.ends_with("=1")); r#"{"_aRecords":[{"_idRow":7,"_sName":"Mon mod","_aPreviewMedia":{"_aImages":[{"_sBaseUrl":"https://images.gamebanana.com/img/ss","_sFile":"a.jpg","_sFile220":"220_a.jpg"}]}}]}"# }
             "/apiv11/Mod/7/DownloadPage" => r#"{"_aFiles":[{"_idRow":8,"_sFile":"a.zip","_nFilesize":2000,"_sAvResult":"clean"},{"_idRow":9,"_sFile":"b.zip","_nFilesize":1,"_sAvResult":"clean"},{"_idRow":10,"_sFile":"c.ips","_nFilesize":1,"_sAvResult":"infected"}]}"#,
             "/apiv11/File/8/RawFileList" => "lis.txt\ndossier/a.BPS\n",
             "/apiv11/File/9/RawFileList" => "jeu.gba",
@@ -238,9 +248,9 @@ mod tests {
         }.as_bytes().to_vec());
         let dir = Path::new("absent");
         let p = answer(&e, dir, Ask::Mods, &get).unwrap();
-        assert_eq!(p.list, [("Mon mod".to_string(), Pick::Ask(Ask::Files(7, "Mon mod".into())))]);
+        assert_eq!(p.list, [Item { name: "Mon mod".into(), pick: Pick::Ask(Ask::Files(7, "Mon mod".into())), picture: "/img/ss/220_a.jpg".into() }]);
         let p = answer(&e, dir, Ask::Files(7, "Mon mod".into()), &get).unwrap();
-        assert_eq!(p.list, [("2 KO a.zip".to_string(), Pick::Ask(Ask::Install(8, "Mon mod".into(), "a.zip".into())))]);
+        assert_eq!(p.list, [line("2 KO a.zip".into(), Pick::Ask(Ask::Install(8, "Mon mod".into(), "a.zip".into())))]);
         assert!(answer(&e, dir, Ask::Install(8, "Mon mod".into(), "a.zip".into()), &get).is_err());
         assert!(answer(&e, dir, Ask::Install(8, "m".into(), "a.ips".into()), &|_| Some(b"<html>".to_vec())).is_err());
         assert_eq!(words("Legend of Zelda, The - The Minish Cap (USA)"), words("The Legend of Zelda: The Minish Cap"));

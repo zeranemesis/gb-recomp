@@ -1,5 +1,5 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
-use crate::{console::{Console, Look, Rewind}, filter::{Filter, Source}, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
+use crate::{art::Art, console::{Console, Look, Rewind}, filter::{Filter, Source}, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
 use std::{sync::mpsc::{channel, Receiver}, ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, time::{Duration, Instant}};
 
 const RATE: u32 = 48000;
@@ -379,7 +379,7 @@ impl Window {
         if over { self.filter.again(); }
     }
     /// Menus stay sharp, whatever the filter of the games.
-    unsafe fn menus(&mut self, s: &Screen) { self.kind = 0; self.show(&Source { dots: s, stride: ui::W, sub: 0, left: 0, w: ui::W, h: ui::H, scale: &[(1, 1); ui::H] }); }
+    unsafe fn menus(&mut self, s: &Screen) { self.kind = 0; self.show(&Source { dots: s, stride: ui::PW, sub: 0, left: 0, w: ui::PW, h: ui::PH, scale: &[(1, 1); ui::PH] }); }
 
     /// The sound of a picture, with the small sounds of the program over it.
     unsafe fn hear(&mut self, pcm: &[[i16; 2]], volume: u8) {
@@ -449,7 +449,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     w.ra.open(cfg, e);
     if resume { load(w, c, slot); }
     let mut pause: Option<Pause> = None;
-    let mut screen: Box<Screen> = vec![0; ui::W * ui::H].into_boxed_slice().try_into().unwrap();
+    let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
     let (mut tick, mut combo) = (0u32, false);
     // Buttons still down since a menu: not for the game until they are released.
     let mut stale = 0xFFFF;
@@ -577,11 +577,12 @@ pub fn launcher(dir: Option<&Path>) {
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
     l.mods = config_path().with_file_name("mods");
+    let mut art = Art::start(config_path().with_file_name("images"));
     // Where the last question to GameBanana is answered: older ones no longer matter.
     let mut web: Option<Receiver<Result<mods::Page, String>>> = None;
     unsafe {
         let mut w = Window::open("GB RECOMP");
-        let mut screen: Box<Screen> = vec![0; ui::W * ui::H].into_boxed_slice().try_into().unwrap();
+        let mut screen: Box<Screen> = vec![0; ui::PW * ui::PH].into_boxed_slice().try_into().unwrap();
         let mut preview: Option<(Entry, Result<Console, String>)> = None;
         let mut resumed = false;
         while w.poll(&mut l.cfg) {
@@ -626,7 +627,8 @@ pub fn launcher(dir: Option<&Path>) {
                 Some((_, Err(why))) => Err(why.as_str()),
                 None => Err("..."),
             };
-            l.draw(&mut screen, shown.as_ref().map_err(|e| *e));
+            art.poll(l.wanted());
+            l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &art.map);
             w.menus(&screen);
             w.wait(TICK);
         }

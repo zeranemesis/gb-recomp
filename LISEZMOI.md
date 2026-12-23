@@ -27,12 +27,17 @@ palettes de la première Game Boy, son de la GBA adouci, images jouées en avanc
 
 Le programme n'est pas signé : un antivirus peut le bloquer au premier lancement.
 
-Seul dossier écrit : `%APPDATA%\gb-recomp` (réglages, sauvegardes, états, mods).
+Seul dossier écrit : `%APPDATA%\gb-recomp` (réglages, sauvegardes, états, mods, images).
+
+## Jaquettes
+
+Celles du projet libretro, sur GitHub : pour chaque jeu affiché, le lanceur y demande l'image de son nom, puis la garde en petit
+(environ 100 Ko). Sans image, il dessine la cartouche. Le réglage « JAQUETTES (INTERNET) » arrête ces demandes.
 
 ## RetroAchievements
 
 Réglages, RETROACHIEVEMENTS : nom et mot de passe du compte. Le mot de passe est envoyé une fois au site, jamais écrit ;
-le jeton reçu est gardé en clair dans les réglages, et « SE DECONNECTER » l'efface. Sans compte, rien n'est envoyé sur Internet.
+le jeton reçu est gardé en clair dans les réglages, et « SE DECONNECTER » l'efface. Sans compte, rien n'est envoyé à RetroAchievements.
 Mode « softcore » seulement. Un succès gagné sans réseau est gardé et envoyé plus tard.
 Le site ne connaît pas ce programme : il peut refuser les succès tant qu'il ne l'a pas accepté.
 
@@ -44,7 +49,8 @@ Le site ne connaît pas ce programme : il peut refuser les succès tant qu'il ne
 | `sm83.rs`, `arm.rs` | traducteurs des deux processeurs |
 | `jit.rs`, `asm.rs` | code natif en mémoire et liens entre blocs ; assembleur x64 |
 | `gpu.rs`, `psg.rs`, `music.rs`, `bios.rs` | image, son, mélangeur de musique et fonctions du BIOS |
-| `console.rs`, `filter.rs`, `ui.rs`, `win.rs`, `zip.rs`, `png.rs` | états, filtres, menus, fenêtre, archives, images |
+| `console.rs`, `filter.rs`, `ui.rs`, `win.rs`, `zip.rs` | états, filtres, menus, fenêtre, archives |
+| `art.rs`, `image.rs` | jaquettes et images des mods |
 | `mods.rs` | patchs, et recherche sur GameBanana |
 | `ra.rs`, `net.rs` | règles des succès ; échanges avec les sites |
 
