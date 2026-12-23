@@ -3,8 +3,8 @@ use crate::{console::{Console, Look, Rewind}, filter::{Filter, Source}, net::Ra,
 use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, time::{Duration, Instant}};
 
 const RATE: u32 = 48000;
-/// Most samples in a picture.
-const ROOM: usize = 1024;
+/// Most samples in a picture: `psg::ROOM` of them at the rate of the sound card.
+const ROOM: usize = (crate::psg::ROOM * RATE as usize).div_ceil(crate::psg::RATE as usize);
 
 type Ptr = *const c_void;
 #[repr(C)]
