@@ -1,7 +1,7 @@
 //! gb-recomp: Game Boy, Color and Advance games turned into native code in memory, then run. No emulated processor, nothing of a game on the disk.
 #![windows_subsystem = "windows"]
 #![allow(function_casts_as_integer)]
-mod arm; mod asm; mod bios; mod console; mod filter; mod gb; mod gba; mod gpu; mod jit; mod music; mod net; mod png; mod psg; mod ra; mod sm83; mod ui; mod win; mod zip;
+mod arm; mod asm; mod bios; mod console; mod filter; mod gb; mod gba; mod gpu; mod jit; mod mods; mod music; mod net; mod png; mod psg; mod ra; mod sm83; mod ui; mod win; mod zip;
 #[cfg(test)] mod roms;
 
 /// Year, month, day, day of the week, hours, minutes, seconds.

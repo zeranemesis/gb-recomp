@@ -4,11 +4,20 @@ use std::{fs::File, io::{Cursor, Read, Seek, SeekFrom}, path::{Path, PathBuf}};
 #[derive(Clone, PartialEq, Debug)]
 pub enum Place { File(PathBuf), Packed { archive: PathBuf, at: u64, packed: u64, size: u64, method: u16 } }
 #[derive(Clone, PartialEq, Debug)]
-/// `kind`: number in `KINDS`.
-pub struct Entry { pub name: String, pub kind: u8, pub place: Place }
+/// `kind`: number in `KINDS`. `patch`: the mod to play it with.
+pub struct Entry { pub name: String, pub kind: u8, pub place: Place, pub patch: Option<PathBuf> }
 impl Entry {
     /// Two consoles may have a game of the same name: their saves must not meet.
-    pub fn id(&self) -> String { format!("{}.{}", self.name, KINDS[self.kind as usize].to_lowercase()) }
+    /// Nor those of a game and of its mods.
+    pub fn id(&self) -> String { format!("{}{}.{}", self.name, self.mod_name().map_or(String::new(), |m| format!(" + {m}")), KINDS[self.kind as usize].to_lowercase()) }
+    pub fn mod_name(&self) -> Option<String> { Some(self.patch.as_ref()?.file_stem()?.to_string_lossy().into()) }
+    /// The file it comes from, game or archive.
+    pub fn file(&self) -> &Path { let (Place::File(p) | Place::Packed { archive: p, .. }) = &self.place; p }
+    /// The game, with its mod.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        let rom = self.place.read()?;
+        match &self.patch { None => Ok(rom), Some(p) => crate::mods::apply(&rom, &std::fs::read(p).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?) }
+    }
 }
 #[derive(Default, Clone)]
 pub struct Library { pub games: Vec<Entry> }
@@ -56,7 +65,7 @@ impl Library {
             None if kind == "zip" => { let (Place::File(p) | Place::Packed { archive: p, .. }) = &place; guess(&format!("{}/{stem}", p.display())) }
             None => return,
         };
-        self.games.push(Entry { name, kind, place });
+        self.games.push(Entry { name, kind, place, patch: None });
     }
 }
 
@@ -74,6 +83,14 @@ impl Place {
         let e = list.iter().max_by_key(|e| (GAMES.contains(&split(&e.0).1.as_str()), e.3)).ok_or("ARCHIVE VIDE")?;
         unpack(&mut inside, (e.1, e.2, e.3, e.4)).ok_or("ARCHIVE ILLISIBLE".into())
     }
+}
+
+/// Files of an archive already in memory, by name.
+pub fn files(data: Vec<u8>, want: impl Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
+    let mut f = Cursor::new(data);
+    let mut room = MOST;
+    // What does not fit in the room left is passed over.
+    Some(list(&mut f)?.into_iter().filter(|e| want(&e.0)).filter_map(|e| { room = room.checked_sub(e.3)?; Some((e.0, unpack(&mut f, (e.1, e.2, e.3, e.4))?)) }).collect())
 }
 
 type Item = (String, u64, u64, u64, u16);
@@ -238,6 +255,8 @@ fn archives_in_archives() {
         o.extend([&t[..], b"PK\x05\x06", &[0; 6], &[1, 0], &(t.len() as u32).to_le_bytes(), &at, &[0; 2]].concat());
         o
     };
+    let inside = files(zip("a/b.ips", b"PATCHEOF"), |n| n.ends_with(".ips"));
+    assert_eq!(inside, Some(vec![("a/b.ips".into(), b"PATCHEOF".to_vec())]));
     let dir = std::env::temp_dir().join(format!("gb-recomp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("tout gba.zip"), zip("Jeux/Zelda (France).zip", &zip("autre.gba", b"rom"))).unwrap();

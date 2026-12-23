@@ -1,9 +1,10 @@
 //! RetroAchievements over the network, on a thread of its own: the game never waits for the server.
 //! Only the "softcore" mode is claimed: saved states and going back in time are allowed there.
-use crate::{console::Console, png, ra::{md5, Book, Json}, ui::{Badges, Config, Toast, Waiting}, zip::Place};
+use crate::{console::Console, png, ra::{md5, Book, Json}, ui::{Badges, Config, Toast, Waiting}, zip::Entry};
 use std::{collections::VecDeque, ffi::c_void, ptr::null, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 const HOST: &str = "retroachievements.org";
+const MODS: &str = "gamebanana.com";
 const IMAGES: &str = "media.retroachievements.org";
 /// Who asks, honestly: the server refuses or limits programs it does not know.
 const AGENT: &str = concat!("gb-recomp/", env!("CARGO_PKG_VERSION"));
@@ -45,6 +46,8 @@ fn ask(host: &str, path: &str, body: Option<&str>) -> Option<Vec<u8>> {
         }
     }
 }
+/// A page of GameBanana.
+pub fn mods(path: &str) -> Option<Vec<u8>> { ask(MODS, path, None) }
 /// A request to the server; what it refuses says why.
 fn request(fields: &[(&str, &str)]) -> Result<Json, String> {
     let code = |t: &str| t.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
@@ -58,7 +61,7 @@ fn request(fields: &[(&str, &str)]) -> Result<Json, String> {
 enum Job {
     Login(String, String),
     /// `turn` tells the answer of this game from the one before.
-    Open { turn: u32, user: String, token: String, place: Place },
+    Open { turn: u32, user: String, token: String, game: Entry },
     Award(Waiting, String),
     Badge(String),
     Ping { user: String, token: String, game: u32, hash: String },
@@ -66,8 +69,8 @@ enum Job {
 enum News { Login(Result<(String, String), String>), Open(u32, Result<(Book, String), String>), Awarded(Waiting), Badge(String, Option<(usize, Vec<u32>)>) }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
-fn open(user: &str, token: &str, place: &Place) -> Result<(Book, String), String> {
-    let hash = md5(&place.read()?);
+fn open(user: &str, token: &str, game: &Entry) -> Result<(Book, String), String> {
+    let hash = md5(&game.read()?);
     let game = request(&[("r", "gameid"), ("m", &hash)])?.at("GameID").num();
     if game == 0 { return Err("JEU SANS SUCCES CONNUS".into()); }
     let game = game.to_string();
@@ -80,7 +83,7 @@ fn work(jobs: Receiver<Job>, news: Sender<News>) {
     for job in jobs {
         let n = match job {
             Job::Login(user, pass) => News::Login(request(&[("r", "login2"), ("u", &user), ("p", &pass)]).map(|j| (if j.at("User").text().is_empty() { user } else { j.at("User").text().into() }, j.at("Token").text().into()))),
-            Job::Open { turn, user, token, place } => News::Open(turn, open(&user, &token, &place)),
+            Job::Open { turn, user, token, game } => News::Open(turn, open(&user, &token, &game)),
             Job::Award(w, token) => {
                 let (id, late) = (w.id.to_string(), now().saturating_sub(w.when).to_string());
                 let mut f = vec![("r", "awardachievement"), ("u", &w.user), ("t", &token), ("a", &id), ("h", "0"), ("m", &w.hash)];
@@ -107,9 +110,9 @@ impl Ra {
     }
     fn send(&self, j: Job) { let _ = self.to.send(j); }
     /// A game starts.
-    pub fn open(&mut self, cfg: &Config, place: &Place) {
+    pub fn open(&mut self, cfg: &Config, game: &Entry) {
         self.close();
-        if !cfg.token.is_empty() { self.send(Job::Open { turn: self.turn, user: cfg.user.clone(), token: cfg.token.clone(), place: place.clone() }); self.retry(cfg); }
+        if !cfg.token.is_empty() { self.send(Job::Open { turn: self.turn, user: cfg.user.clone(), token: cfg.token.clone(), game: game.clone() }); self.retry(cfg); }
     }
     pub fn close(&mut self) { self.turn += 1; self.book = Book::default(); self.toasts.clear(); }
     fn retry(&mut self, cfg: &Config) { self.beat = Instant::now(); for w in cfg.waiting.iter().filter(|w| w.user == cfg.user) { self.send(Job::Award(w.clone(), cfg.token.clone())); } }
@@ -120,8 +123,8 @@ impl Ra {
         self.send(Job::Badge(name.into()));
     }
     /// Once for each picture shown: what the player asks, and what came back. Something to say, now and then.
-    /// `place`: the game being played, for a player who connects in the middle of it.
-    pub fn poll(&mut self, cfg: &mut Config, place: Option<&Place>) -> Option<String> {
+    /// `game`: the one being played, for a player who connects in the middle of it.
+    pub fn poll(&mut self, cfg: &mut Config, game: Option<&Entry>) -> Option<String> {
         if let Some((user, pass)) = cfg.ask.take() { self.send(Job::Login(user, pass)); }
         if cfg.token.is_empty() && self.book.game != 0 { self.close(); }
         // Every two minutes: still playing, and what the server missed.
@@ -132,7 +135,7 @@ impl Ra {
         let mut say = None;
         while let Ok(n) = self.from.try_recv() {
             match n {
-                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, "CONNECTE".into()); if let Some(p) = place { self.open(cfg, p); } }
+                News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, "CONNECTE".into()); if let Some(g) = game { self.open(cfg, g); } }
                 News::Login(Err(why)) => cfg.said = why,
                 News::Open(turn, r) if turn == self.turn => match r {
                     Ok((book, hash)) => { say = Some(format!("RETROACHIEVEMENTS: {} SUCCES SUR {}", book.got(), book.list.len())); (self.book, self.hash) = (book, hash); }

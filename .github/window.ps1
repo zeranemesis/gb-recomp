@@ -5,6 +5,8 @@ Add-Type 'using System; using System.Runtime.InteropServices; public class U { [
 $cfg = "$env:APPDATA\gb-recomp"; New-Item -ItemType Directory -Force $cfg | Out-Null
 [IO.File]::WriteAllText("$cfg\reglages.txt", "dossier=$roms`n")
 $bad = 0
+# A mod beside its game: one letter of its title.
+[IO.File]::WriteAllBytes("$roms\cgb-acid2 - essai.ips", [byte[]](0x50,0x41,0x54,0x43,0x48, 0,1,0x34, 0,1, 0x41, 0x45,0x4F,0x46))
 function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 160 }
 function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
 function Check($what, $ok) { "FENETRE ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
@@ -27,6 +29,10 @@ Key 27; foreach ($i in 1..3) { Key 38 }; Key 13; Key 40; Key 40; Key 37; Shot '1
 $c = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 4; $p.Refresh()
 "FENETRE processeur {0:n1} % d'un coeur, memoire {1:n1} Mo" -f (($p.TotalProcessorTime.TotalSeconds - $c) * 25), ($p.WorkingSet64 / 1MB)
 Key 27; Key 38; Key 13; Start-Sleep 2; Check 'retour au lanceur' (!$p.HasExited); Shot '13-retour'
+# The same game with its mod: the last line of the menu, then the first patch.
+Key 13; Key 38; Key 13; Shot '13a-mods'; Key 13; Start-Sleep 2; Key 116; Shot '13b-mod'; Start-Sleep 1
+Check 'mod et ses propres etats' (Test-Path "$cfg\sauvegardes\cgb-acid2 + cgb-acid2 - essai.gbc.1.etat")
+Key 27; Key 38; Key 13; Start-Sleep 1
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt")
 Check 'reglages gardes' ($t.Contains('recent=cgb-acid2.gbc') -and $t.Contains('filtre=3') -and $t.Contains($roms))

@@ -10,12 +10,24 @@ Un seul programme, sans installation : `target/release/gb-recomp.exe`.
 - Manettes Xbox et autres : gâchettes pour accélérer et remonter le temps, Select + Start pour le menu.
 - Une sauvegarde `.sav` ou `.srm` à côté du jeu est reprise la première fois ; elle n'est jamais modifiée.
 
+## Mods
+
+Dans le lanceur, choisir un jeu puis MODS. Patchs IPS, BPS et UPS, appliqués en mémoire : le jeu d'origine n'est jamais modifié,
+et chaque mod a ses propres sauvegardes et états. Un mod peut venir :
+
+- de GameBanana : le lanceur cherche le jeu, liste ses mods, et ne télécharge que le fichier choisi ;
+- d'ailleurs : poser `Jeu.ips` ou `Jeu - Nom.bps` à côté du jeu, ou n'importe quel nom dans `%APPDATA%\gb-recomp\mods\Jeu.gba`.
+
+Un BPS ou un UPS refuse un jeu d'une autre version ; un IPS ne peut pas le savoir. Non gérés : xdelta, archives 7z et rar.
+
+## Réglages
+
 Améliorations : filtres (xBR, télé, écran LCD), rotations de la GBA dessinées en ×2 ou ×4, couleurs vives ou comme la console,
 palettes de la première Game Boy, son de la GBA adouci, images jouées en avance pour réduire le temps de réponse.
 
 Le programme n'est pas signé : un antivirus peut le bloquer au premier lancement.
 
-Seul dossier écrit : `%APPDATA%\gb-recomp` (réglages, sauvegardes, états).
+Seul dossier écrit : `%APPDATA%\gb-recomp` (réglages, sauvegardes, états, mods).
 
 ## RetroAchievements
 
@@ -33,7 +45,8 @@ Le site ne connaît pas ce programme : il peut refuser les succès tant qu'il ne
 | `jit.rs`, `asm.rs` | code natif en mémoire et liens entre blocs ; assembleur x64 |
 | `gpu.rs`, `psg.rs`, `music.rs`, `bios.rs` | image, son, mélangeur de musique et fonctions du BIOS |
 | `console.rs`, `filter.rs`, `ui.rs`, `win.rs`, `zip.rs`, `png.rs` | états, filtres, menus, fenêtre, archives, images |
-| `ra.rs`, `net.rs` | règles des succès ; échanges avec le site |
+| `mods.rs` | patchs, et recherche sur GameBanana |
+| `ra.rs`, `net.rs` | règles des succès ; échanges avec les sites |
 
 Aucune instruction d'un jeu n'est interprétée : chaque bloc est traduit à sa première exécution.
 

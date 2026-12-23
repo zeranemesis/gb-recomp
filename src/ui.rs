@@ -1,6 +1,6 @@
 //! Launcher, pause menu, saved states, achievements and settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
-use crate::{filter::{blend, share, Source, NAMES}, ra::Book, zip::{Entry, KINDS}};
+use crate::{filter::{blend, share, Source, NAMES}, mods::{self, Ask, Page as Mods, Pick}, ra::Book, zip::{Entry, KINDS}};
 use std::{collections::HashMap, path::{Path, PathBuf}};
 
 pub const W: usize = 640;
@@ -597,12 +597,12 @@ pub struct Game {
     pub state: bool,
 }
 #[derive(Clone, Copy)]
-enum Action { Play, Resume, Star }
+enum Action { Play, Resume, Star, Mods }
 
-enum View { List, Actions(usize), Settings(Settings), Folder { path: PathBuf, list: Vec<String>, at: usize } }
+enum View { List, Actions(usize), Settings(Settings), /** An empty page: the answer is awaited. */ Mods { page: Mods, at: usize }, Folder { path: PathBuf, list: Vec<String>, at: usize } }
 /// `Play`: from its saved state or not.
 #[derive(PartialEq, Debug)]
-pub enum Order { Nothing, Play(Entry, bool), Rescan, Quit }
+pub enum Order { Nothing, Play(Entry, bool), Ask(Entry, Ask), Rescan, Quit }
 
 const TABS: [(&str, u32); 6] = [("TOUS", PALE), ("GB", CONSOLE[0]), ("GBC", CONSOLE[1]), ("GBA", CONSOLE[2]), ("FAVORIS", GOLD), ("RECENTS", 0x35B8C8)];
 const ROWS: usize = 20;
@@ -610,6 +610,8 @@ const NAME: usize = 33;
 
 pub struct Launcher {
     pub cfg: Config, pub games: Vec<Game>,
+    /// Folder of the mods.
+    pub mods: PathBuf,
     /// Games of the current tab that match the search.
     shown: Vec<usize>, at: usize, tab: usize, search: String,
     view: View, pub status: String, pub tick: u32,
@@ -631,7 +633,7 @@ fn folders(p: &Path) -> Vec<String> {
 
 impl Launcher {
     pub fn new(cfg: Config, games: Vec<Game>) -> Launcher {
-        let mut l = Launcher { cfg, games, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, bar: 0.0 };
+        let mut l = Launcher { cfg, games, mods: PathBuf::new(), shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, bar: 0.0 };
         l.filter();
         if l.games.is_empty() { l.browse(); }
         l
@@ -658,7 +660,19 @@ impl Launcher {
         let mut l = vec![(Action::Play, "JOUER")];
         if g.state { l.push((Action::Resume, "REPRENDRE L'ETAT SAUVE")); }
         l.push((Action::Star, if self.cfg.favorites.contains(&g.entry.id()) { "RETIRER DES FAVORIS" } else { "AJOUTER AUX FAVORIS" }));
+        l.push((Action::Mods, "MODS..."));
         l
+    }
+    /// What GameBanana answered, unless the player went on to something else.
+    pub fn found(&mut self, r: Result<Mods, String>) {
+        let View::Mods { page, at } = &mut self.view else { return };
+        if !page.list.is_empty() { return; }
+        match r { Ok(p) => (*page, *at) = (p, 0), Err(why) => { self.status = why; self.view = View::List; } }
+    }
+    fn played(&mut self, id: String) {
+        self.cfg.recents.retain(|n| *n != id);
+        self.cfg.recents.insert(0, id);
+        self.cfg.recents.truncate(30);
     }
     /// The first row of the list on the screen.
     fn top(&self) -> usize { self.at.saturating_sub(ROWS / 2).min(self.shown.len().saturating_sub(ROWS)) }
@@ -688,6 +702,19 @@ impl Launcher {
                     *at = 0;
                 }
             }
+            View::Mods { page, at } => {
+                if i.back { self.view = View::List; return Order::Nothing; }
+                let n = page.list.len();
+                if i.ok && n > 0 {
+                    let pick = page.list[*at].1.clone();
+                    let Some(mut entry) = self.selected().map(|g| g.entry.clone()) else { self.view = View::List; return Order::Nothing };
+                    match pick {
+                        Pick::Play(patch) => { self.view = View::List; self.played(entry.id()); entry.patch = Some(patch); return Order::Play(entry, false); }
+                        Pick::Ask(ask) => { self.view = View::Mods { page: Mods { title: "GAMEBANANA".into(), list: vec![] }, at: 0 }; return Order::Ask(entry, ask); }
+                    }
+                }
+                if i.page_down { *at = (*at + 10).min(n.saturating_sub(1)); } else if i.page_up { *at = at.saturating_sub(10); } else { *at = step(*at, n, i); }
+            }
             View::Actions(k) => {
                 let k = *k;
                 let Some(g) = self.selected() else { self.view = View::List; return Order::Nothing };
@@ -698,11 +725,10 @@ impl Launcher {
                     let action = list[k.min(list.len() - 1)].0;
                     match action {
                         Action::Play | Action::Resume => {
-                            self.cfg.recents.retain(|n| *n != id);
-                            self.cfg.recents.insert(0, id);
-                            self.cfg.recents.truncate(30);
+                            self.played(id);
                             return Order::Play(entry, matches!(action, Action::Resume));
                         }
+                        Action::Mods => self.view = View::Mods { page: mods::local(&entry, &self.mods), at: 0 },
                         Action::Star => {
                             if self.cfg.favorites.contains(&id) { self.cfg.favorites.retain(|n| *n != id); } else { self.cfg.favorites.push(id); }
                             self.filter();
@@ -721,7 +747,7 @@ impl Launcher {
                 if self.tab != tab { self.at = 0; self.filter(); return Order::Nothing; }
                 if i.page_down { self.at = (self.at + ROWS).min(last); } else if i.page_up { self.at = self.at.saturating_sub(ROWS); } else { self.at = step(self.at, last + 1, i); }
                 if self.at != at { self.still = 0; }
-                if i.ok && !self.shown.is_empty() { self.view = View::Actions(0); }
+                if i.ok && !self.shown.is_empty() { self.status.clear(); self.view = View::Actions(0); }
             }
         }
         Order::Nothing
@@ -782,6 +808,12 @@ impl Launcher {
                 let lines: Vec<_> = self.actions(g).iter().map(|l| (l.1.to_string(), String::new())).collect();
                 menu(s, &g.entry.name, &lines, *k, self.tick);
             }
+            View::Mods { page, at } if page.list.is_empty() => menu(s, &page.title, &[("UN INSTANT...".into(), String::new())], *at, self.tick),
+            View::Mods { page, at } => {
+                let from = at.saturating_sub(6).min(page.list.len().saturating_sub(14));
+                let lines: Vec<_> = page.list.iter().enumerate().skip(from).take(14).map(|(k, l)| (fitted(&l.0, 36, (k == *at).then_some(self.tick)), String::new())).collect();
+                menu(s, &page.title, &lines, at - from, self.tick);
+            }
             View::Folder { path, list, at } => {
                 let from = at.saturating_sub(6).min(list.len().saturating_sub(14));
                 let lines: Vec<_> = list.iter().skip(from).take(14).map(|l| (fitted(l, 36, None), String::new())).collect();
@@ -796,7 +828,7 @@ impl Launcher {
 mod tests {
     use super::*;
     fn press(l: &mut Launcher, f: impl Fn(&mut Input)) -> Order { let mut i = Input::default(); f(&mut i); l.update(&i) }
-    fn entry(n: &str, kind: u8) -> Entry { Entry { name: n.into(), kind, place: crate::zip::Place::File(n.into()) } }
+    fn entry(n: &str, kind: u8) -> Entry { Entry { name: n.into(), kind, place: crate::zip::Place::File(n.into()), patch: None } }
     fn launcher() -> Launcher {
         let g = |n: &str, k: u8| Game { entry: entry(n, k), state: false };
         Launcher::new(Config::default(), vec![g("Kirby", 0), g("Metroid Fusion", 2), g("Metroid II", 0), g("Zelda", 1)])
@@ -827,9 +859,29 @@ mod tests {
     #[test]
     fn tabs_and_favorites() {
         let mut l = launcher();
-        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.up = true); press(&mut l, |i| i.ok = true);
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); press(&mut l, |i| i.ok = true);
         assert_eq!(l.cfg.favorites, ["Kirby.gb"]);
         for shown in [&[0, 2][..], &[3], &[1], &[0], &[]] { press(&mut l, |i| i.right = true); assert_eq!(l.shown, shown); }
+    }
+
+    #[test]
+    fn a_mod_is_found_then_played() {
+        let mut l = launcher();
+        let open = |l: &mut Launcher| { press(l, |i| i.ok = true); press(l, |i| i.up = true); press(l, |i| i.ok = true); };
+        open(&mut l);
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Ask(entry("Kirby", 0), Ask::Mods));
+        // Nothing to choose until the answer comes.
+        assert_eq!(press(&mut l, |i| i.ok = true), Order::Nothing);
+        l.found(Ok(Mods { title: "t".into(), list: vec![("a".into(), Pick::Play("Autre.ips".into())), ("b".into(), Pick::Play("Kirby - Bleu.ips".into()))] }));
+        press(&mut l, |i| i.down = true);
+        let Order::Play(e, false) = press(&mut l, |i| i.ok = true) else { panic!() };
+        assert_eq!((e.id().as_str(), &l.cfg.recents[..]), ("Kirby + Kirby - Bleu.gb", &["Kirby.gb".to_string()][..]));
+        // An answer that comes too late, then a refusal.
+        l.found(Err("tard".into()));
+        assert!(l.status.is_empty());
+        open(&mut l); press(&mut l, |i| i.ok = true); l.found(Err("non".into()));
+        assert_eq!(l.status, "non");
+        assert_eq!(press(&mut l, |i| i.back = true), Order::Quit);
     }
 
     #[test]

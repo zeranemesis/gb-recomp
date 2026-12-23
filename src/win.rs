@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
-use crate::{console::{Console, Look, Rewind}, filter::{Filter, Source}, net::Ra, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
-use std::{ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, time::{Duration, Instant}};
+use crate::{console::{Console, Look, Rewind}, filter::{Filter, Source}, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
+use std::{sync::mpsc::{channel, Receiver}, ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, time::{Duration, Instant}};
 
 const RATE: u32 = 48000;
 /// Most samples in a picture: `psg::ROOM` of them at the rate of the sound card.
@@ -404,13 +404,14 @@ unsafe fn usual(place: u16) -> u16 { match place { 0x148 => 0x26, 0x150 => 0x28,
 /// 280896 clocks at 16777216 a second: 59.73 pictures.
 const TICK: Duration = Duration::from_nanos(16_742_706);
 
-fn open(e: &Entry) -> Result<Console, String> { Console::new(e.place.read()?) }
+fn open(e: &Entry) -> Result<Console, String> { Console::new(e.read()?) }
 
 /// Plays until the user leaves; false if the window was closed.
 unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, resume: bool) -> bool {
     let id = &e.id();
-    let (Place::File(file) | Place::Packed { archive: file, .. }) = &e.place;
-    let mut battery = Battery::open(c, save_path(id, "sav"), file);
+    // A mod does not start from the save of the game: its own may be beside it.
+    let mut battery = Battery::open(c, save_path(id, "sav"), e.patch.as_deref().unwrap_or(e.file()));
+    let title = e.mod_name().unwrap_or(e.name.clone());
     if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
     let (mut past, mut count, mut now) = (Rewind::default(), 0u32, vec![]);
     // The place that F5 and F7 use: the last one saved, loaded or chosen.
@@ -445,7 +446,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     let mut looks = look(cfg);
     c.look(&looks);
     w.effect = None;
-    w.ra.open(cfg, &e.place);
+    w.ra.open(cfg, e);
     if resume { load(w, c, slot); }
     let mut pause: Option<Pause> = None;
     let mut screen: Box<Screen> = vec![0; ui::W * ui::H].into_boxed_slice().try_into().unwrap();
@@ -458,7 +459,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         tick = tick.wrapping_add(1);
         // Every five seconds.
         if tick % 300 == 0 && !battery.keep(c) { w.say("SAUVEGARDE IMPOSSIBLE"); }
-        if let Some(t) = w.ra.poll(cfg, Some(&e.place)) { w.say(&t); }
+        if let Some(t) = w.ra.poll(cfg, Some(e)) { w.say(&t); }
         if let Some(p) = &mut pause {
             stale = 0xFFFF;
             w.pad_input();
@@ -467,7 +468,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             let wide = size.0 * ui::H / size.1;
             screen.fill(0);
             ui::picture(&mut screen, &c.source(), ((ui::W - wide) / 2, 0, wide, ui::H), true);
-            p.draw(&mut screen, cfg, &e.name, size, (&w.ra.book, &w.ra.badges), tick);
+            p.draw(&mut screen, cfg, &title, size, (&w.ra.book, &w.ra.badges), tick);
             w.menus(&screen);
             w.hush(cfg.volume);
             w.wait(TICK);
@@ -551,7 +552,7 @@ fn start(path: &Path) -> Result<(), String> {
     if !path.exists() { return Err(format!("FICHIER ABSENT\n{}", path.display())); }
     let kind = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
     let e = if path.is_file() && kind != "ZIP" {
-        Entry { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), kind: KINDS.iter().position(|k| *k == kind).unwrap_or(0) as u8, place: Place::File(path.into()) }
+        Entry { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), kind: KINDS.iter().position(|k| *k == kind).unwrap_or(0) as u8, place: Place::File(path.into()), patch: None }
     } else {
         let mut l = Library::scan(path);
         // A folder, or several games: to be chosen.
@@ -575,6 +576,9 @@ pub fn launcher(dir: Option<&Path>) {
     let games = |dir: &Path| if dir.as_os_str().is_empty() { vec![] } else { Library::scan(dir).games.into_iter().map(|entry| Game { entry, state: false }).collect::<Vec<_>>() };
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
+    l.mods = config_path().with_file_name("mods");
+    // Where the last question to GameBanana is answered: older ones no longer matter.
+    let mut web: Option<Receiver<Result<mods::Page, String>>> = None;
     unsafe {
         let mut w = Window::open("GB RECOMP");
         let mut screen: Box<Screen> = vec![0; ui::W * ui::H].into_boxed_slice().try_into().unwrap();
@@ -587,6 +591,11 @@ pub fn launcher(dir: Option<&Path>) {
             match l.update(&input) {
                 Order::Nothing => {}
                 Order::Quit => break,
+                Order::Ask(e, ask) => {
+                    let ((to, from), dir) = (channel(), l.mods.clone());
+                    std::thread::spawn(move || { let _ = to.send(mods::answer(&e, &dir, ask, &net::mods)); });
+                    web = Some(from);
+                }
                 Order::Rescan => { l.games = games(&l.cfg.dir); l.filter(); l.status.clear(); write_config(&l.cfg); }
                 Order::Play(e, resume) => {
                     preview = None;
@@ -599,6 +608,7 @@ pub fn launcher(dir: Option<&Path>) {
                     l.filter();
                 }
             }
+            if let Some(Ok(r)) = web.as_ref().map(|w| w.try_recv()) { web = None; l.found(r); }
             if l.still % 30 == 0 { if let Some(g) = l.selected_mut() { g.state = latest(&g.entry.id()).is_some(); } }
             // Half a second on the same game starts its preview.
             let chosen = l.selected().map(|g| &g.entry);
