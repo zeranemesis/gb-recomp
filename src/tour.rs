@@ -53,7 +53,8 @@ fn explore(c: &mut Console, frames: u32) -> Seen {
         if f > 0 { worst = worst.max(t); late += (t > Duration::from_micros(16_742)) as u32; }
         if f % 30 == 29 {
             let d = dots(c, 10, 9);
-            blank &= d.iter().all(|v| *v == d[0]);
+            // Every dot: a line of text is not nothing.
+            if blank { let s = c.source(); blank = s.dots.iter().all(|v| *v == s.dots[0]); }
             if known.insert(sight(&d)) {
                 let mut s = vec![];
                 c.put(&mut s);
