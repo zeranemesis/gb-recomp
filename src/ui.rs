@@ -500,34 +500,51 @@ fn menu(s: &mut Screen, title: &str, lines: &[(String, String)], at: usize, tick
     (x + w - 14, y + 32)
 }
 
-/// The achievements of the game, the chosen one on top with its picture.
-struct Trophies { at: usize, tick: u32 }
+/// The achievements of the game by their badges: in grey until they are won.
+struct Trophies { at: usize, tick: u32, glide: f32 }
 impl Trophies {
-    const ROWS: usize = 14;
-    fn draw(&self, s: &mut Screen, book: &Book, badges: &Pictures) {
-        panel(s, 60, 20, 520, 320, GREY);
-        let Some(t) = book.list.get(self.at) else { return };
-        rect(s, 76, 34, 68, 68, if t.got { GOLD } else { EDGE });
-        rect(s, 78, 36, 64, 64, BLACK);
-        if let Some(Some((w, b))) = badges.get(&t.badge) { paste(s, PW, [78, 36, 64, 64].map(|v| v * D), b, *w); }
-        text(s, 156, 38, &fitted(&t.title, 50, Some(self.tick)), if t.got { GOLD } else { WHITE });
-        text(s, 156, 54, &fitted(&t.text, 50, Some(self.tick)), PALE);
-        let state = if t.got { "GAGNE".into() } else if let Some(t) = &t.trigger { t.measured.filter(|m| m.1 > 0).map_or("A GAGNER".into(), |(n, of)| format!("{} SUR {of}", n.min(of))) } else { "NON PRIS EN CHARGE".to_string() };
-        text(s, 156, 74, &format!("{} POINTS   {state}", t.points), GREY);
-        // How much of the game is done.
-        let (got, all) = (book.got(), book.list.len());
-        rect(s, 156, 92, 400, 6, EDGE);
-        rect(s, 156, 92, (400 * got / all) as i32, 6, GOLD);
-        let top = self.at.saturating_sub(Self::ROWS / 2).min(all.saturating_sub(Self::ROWS));
-        for (row, t) in book.list.iter().skip(top).take(Self::ROWS).enumerate() {
-            let (y, on) = (114 + row as i32 * 15, top + row == self.at);
-            if on { rect(s, 70, y - 3, 500, 14, EDGE); }
-            glyph(s, 78, y, STAR, if t.got { GOLD } else { EDGE }, 1);
-            text(s, 94, y, &fitted(&t.title, 52, None), if on { WHITE } else if t.got { PALE } else { GREY });
-            let p = t.points.to_string();
-            text(s, 560 - p.len() as i32 * 8, y, &p, GREY);
+    const WIDE: usize = 7;
+    fn draw(&self, s: &mut Screen, book: &Book, art: &Pictures) {
+        let Some(chosen) = book.list.get(self.at) else { return };
+        let picture = |name: &str| art.get(name).and_then(|p| p.as_ref());
+        shade(s, [0, 0, PW as i32, PH as i32], 120);
+        let from = self.glide.floor() as usize * Self::WIDE;
+        for k in (from..(from + 4 * Self::WIDE).min(book.list.len())).filter(|&k| k != self.at).chain([self.at]) {
+            let (t, on) = (&book.list[k], k == self.at);
+            let grow = if on { (slow(self.tick, 10) * 9.0) as i32 } else { 0 };
+            // Badges are 64 dots wide: twice that keeps them sharp.
+            let (x, y) = ((72 + (k % Self::WIDE) as i32 * 72) * D, 58 * D + (((k / Self::WIDE) as f32 - self.glide) * 72.0 * D as f32) as i32);
+            let (x, y, size) = (x - grow, y - grow, 64 * D + 2 * grow);
+            let edge = if on { 6 } else { 3 };
+            let light = blend(if t.got { GOLD } else { GREY }, WHITE, if on { (70.0 + 70.0 * (self.tick as f32 * 0.08).sin()) as u32 } else { 0 });
+            fill(s, PW, x - edge, y - edge, size + 2 * edge, size + 2 * edge, if on || t.got { light } else { EDGE });
+            match picture(&t.badge) {
+                Some((w, d)) if t.got => paste(s, PW, [x, y, size, size], d, *w),
+                Some((w, d)) => { let grey: Vec<u32> = d.iter().map(|c| ((c >> 16 & 255) * 2 + (c >> 8 & 255) * 5 + (c & 255)) / 16 * 0x010101).collect(); paste(s, PW, [x, y, size, size], &grey, *w); }
+                None => { fill(s, PW, x, y, size, size, PANEL); letter(s, PW, x + size / 2 - 32, y + size / 2 - 32, STAR, if t.got { GOLD } else { EDGE }, 8); }
+            }
         }
-        middle(s, 320, 327, &format!("{got} SUR {all}"), GREY);
+        // The game and how much of it is done, over the top of the badges.
+        let (got, all) = (book.got(), book.list.len());
+        let points = |won: bool| book.list.iter().filter(|t| t.got || !won).map(|t| t.points).sum::<u32>();
+        rect(s, 0, 0, W as i32, 50, BLACK);
+        rect(s, 0, 50, W as i32, 1, GOLD);
+        if let Some((w, d)) = picture(&book.icon) { paste(s, PW, [8, 6, 38, 38].map(|v| v * D), d, *w); }
+        text(s, 56, 8, &fitted(&book.title, 70, Some(self.tick)), GOLD);
+        text(s, 56, 21, &format!("{got} SUCCES SUR {all}   {} POINTS SUR {}", points(true), points(false)), PALE);
+        round(s, 56, 35, 572, 8, 4, EDGE);
+        if got > 0 { round(s, 56, 35, (572 * got / all).max(8) as i32, 8, 4, GOLD); }
+        // The chosen one, below.
+        rect(s, 0, 276, W as i32, 84, BLACK);
+        rect(s, 0, 276, W as i32, 1, GOLD);
+        text(s, 16, 285, &fitted(&chosen.title, 58, Some(self.tick)), if chosen.got { GOLD } else { WHITE });
+        let points = format!("{} POINTS", chosen.points);
+        text(s, W as i32 - 16 - points.len() as i32 * 8, 285, &points, PALE);
+        for (k, l) in wrapped(&chosen.text, 76).iter().take(3).enumerate() { text(s, 16, 301 + k as i32 * 12, l, PALE); }
+        let measured = chosen.trigger.as_ref().and_then(|t| t.measured).filter(|m| m.1 > 0 && !chosen.got);
+        let state = match measured { _ if chosen.got => "GAGNE".into(), Some((n, of)) => format!("{} SUR {of}", n.min(of)), None if chosen.trigger.is_none() => "NON PRIS EN CHARGE".into(), None => "A GAGNER".to_string() };
+        text(s, 16, 345, &state, if chosen.got { GOLD } else { GREY });
+        if let Some((n, of)) = measured { let x = 28 + state.len() as i32 * 8; let w = 624 - x; round(s, x, 345, w, 7, 3, EDGE); let full = (w as u64 * n.min(of) as u64 / of as u64) as i32; if full > 5 { round(s, x, 345, full, 7, 3, 0x4FB860); } }
     }
 }
 
@@ -543,7 +560,8 @@ impl Pause {
         if let Some(t) = &mut self.trophies {
             t.tick += 1;
             let (at, last) = (t.at, book.list.len().saturating_sub(1));
-            t.at = if i.page_down { (at + Trophies::ROWS).min(last) } else if i.page_up { at.saturating_sub(Trophies::ROWS) } else { step(at.min(last), last + 1, i) };
+            t.at = if i.page_down { (at + 3 * Trophies::WIDE).min(last) } else if i.page_up { at.saturating_sub(3 * Trophies::WIDE) } else { walk(at.min(last), last + 1, Trophies::WIDE, i) };
+            t.glide += (first(t.at, last + 1, Trophies::WIDE) as f32 - t.glide) * 0.25;
             if t.at != at { t.tick = 0; }
             if i.back { self.trophies = None; }
             return Choice::Stay;
@@ -561,7 +579,7 @@ impl Pause {
             match self.at {
                 0 => return Choice::Resume,
                 1 | 2 => { self.picker = Some(Picker::new(self.at == 1, self.slot)); return Choice::Stay; }
-                3 => { if !book.list.is_empty() { self.trophies = Some(Trophies { at: 0, tick: 0 }); } }
+                3 => { if !book.list.is_empty() { self.trophies = Some(Trophies { at: 0, tick: 0, glide: 0.0 }); } }
                 4 => self.settings = Some(Settings::new()),
                 5 => return Choice::Reset,
                 _ => return Choice::Quit,
@@ -570,8 +588,12 @@ impl Pause {
         self.at = step(self.at, 7, i);
         Choice::Stay
     }
-    /// The picture of the achievement being read.
-    pub fn badge<'a>(&self, book: &'a Book) -> Option<&'a str> { Some(&book.list.get(self.trophies.as_ref()?.at)?.badge) }
+    /// Pictures to look for: the badges on the screen and just below.
+    pub fn wanted(&self, book: &Book) -> Vec<String> {
+        let Some(t) = &self.trophies else { return vec![] };
+        let from = first(t.at, book.list.len(), Trophies::WIDE) * Trophies::WIDE;
+        [&book.icon].into_iter().chain(book.list.iter().skip(from).take(4 * Trophies::WIDE).map(|t| &t.badge)).cloned().collect()
+    }
     /// Over the picture of the game, `shape` dots large.
     pub fn draw(&self, s: &mut Screen, c: &Config, title: &str, shape: (usize, usize), (book, badges): (&Book, &Pictures), tick: u32) {
         if let Some(p) = &self.settings { return p.draw(s, c, tick); }
@@ -1008,7 +1030,7 @@ mod tests {
     }
     fn book() -> Book {
         let t = |n: u32, got| crate::ra::Trophy { id: n, title: format!("Succès {n}"), text: "Une description plutôt longue, qui dépasse la largeur prévue".into(), points: 5, badge: "1".into(), got, trigger: None };
-        Book { game: 1, list: (0..30).map(|n| t(n, n % 3 == 0)).collect() }
+        Book { game: 1, title: "Jeu".into(), icon: "Images/1".into(), list: (0..30).map(|n| t(n, n % 3 == 0)).collect() }
     }
 
     #[test]
@@ -1103,7 +1125,8 @@ mod tests {
         assert_eq!(press(|i| i.ok = true), Choice::Save(1));
         press(|i| i.back = true); press(|i| i.down = true); press(|i| i.down = true); press(|i| i.ok = true);
         for _ in 0..40 { press(|i| i.down = true); }
-        assert_eq!(p.badge(&b), Some("1"));
+        // From the last line: its badges and those of the two lines above, after the picture of the game.
+        assert_eq!(p.wanted(&b).len(), 1 + 30 - 2 * 7);
         assert!(s.contains(&GOLD));
     }
 

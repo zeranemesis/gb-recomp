@@ -387,9 +387,10 @@ impl Trigger {
 }
 
 // ---- Achievements of a game ----
+/// `badge`: its picture, as `art` looks for it.
 pub struct Trophy { pub id: u32, pub title: String, pub text: String, pub points: u32, pub badge: String, pub got: bool, pub trigger: Option<Trigger> }
 #[derive(Default)]
-pub struct Book { pub game: u32, pub list: Vec<Trophy> }
+pub struct Book { pub game: u32, pub title: String, pub icon: String, pub list: Vec<Trophy> }
 /// Above: notices of the server made to look like achievements, such as "unknown emulator".
 const NOTICES: u32 = 101_000_000;
 impl Book {
@@ -403,9 +404,10 @@ impl Book {
             let mut trigger = Trigger::read(a.at("MemAddr").text());
             let got = got.contains(&id);
             if let (true, Some(t)) = (got, &mut trigger) { t.stop(); }
-            Trophy { id, title: a.at("Title").text().into(), text: a.at("Description").text().into(), points: a.at("Points").num(), badge: a.at("BadgeName").text().into(), got, trigger }
+            Trophy { id, title: a.at("Title").text().into(), text: a.at("Description").text().into(), points: a.at("Points").num(), badge: format!("Badge/{}", a.at("BadgeName").text()), got, trigger }
         }).collect();
-        Book { game: p.at("ID").num(), list }
+        let icon = p.at("ImageIcon").text().trim_start_matches('/').trim_end_matches(".png").into();
+        Book { game: p.at("ID").num(), title: p.at("Title").text().into(), icon, list }
     }
     pub fn got(&self) -> usize { self.list.iter().filter(|t| t.got).count() }
     /// Those won by this picture.
@@ -433,12 +435,13 @@ mod tests {
     }
     #[test]
     fn answers() {
-        let j = Json::read(r#" {"Success":true, "PatchData":{"ID":7,"Achievements":[
+        let j = Json::read(r#" {"Success":true, "PatchData":{"ID":7,"Title":"Jeu","ImageIcon":"/Images/000001.png","Achievements":[
             {"ID":1,"Title":"Caf\u00e9 \"1\"","Description":"d","Points":5,"BadgeName":"00001","Flags":3,"MemAddr":"0xH0000=1"},
             {"ID":2,"Title":"t","Points":5,"Flags":5,"MemAddr":"0xH0000=1"},{"ID":101000001,"Title":"t","Flags":3,"MemAddr":"1=1"}]},"x":[-1.5e1,null,[]]} "#).unwrap();
         let s = Json::read(r#"{"Unlocks":[{"ID":1,"When":5}]}"#).unwrap();
         let b = Book::read(&j, &s);
         assert_eq!((b.game, b.list.len(), b.got(), b.list[0].title.as_str()), (7, 1, 1, "Café \"1\""));
+        assert_eq!((b.title.as_str(), b.icon.as_str(), b.list[0].badge.as_str()), ("Jeu", "Images/000001", "Badge/00001"));
         assert_eq!(j.at("x").list()[0], Json::Num(-15.0));
         for bad in ["", "{", "[1,", "\"\\u12", "{\"a\"}", &"[".repeat(99)] { assert_eq!(Json::read(bad), None, "{bad}"); }
     }

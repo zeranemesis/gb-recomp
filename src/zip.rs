@@ -65,6 +65,8 @@ impl Library {
             None if kind == "zip" => { let (Place::File(p) | Place::Packed { archive: p, .. }) = &place; guess(&format!("{}/{stem}", p.display())) }
             None => return,
         };
+        // The program of a console is not a game.
+        if name.starts_with("[BIOS]") { return; }
         self.games.push(Entry { name, kind, place, patch: None });
     }
 }

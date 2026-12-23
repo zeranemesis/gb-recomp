@@ -1,4 +1,4 @@
-//! Covers of the games and pictures of the mods: fetched away from the window, and kept small.
+//! Covers of the games, badges of the achievements, pictures of the mods: fetched away from the window, and kept small.
 use crate::{image, mods::code, net::ask, ra::Json, ui::Pictures, zip::KINDS};
 use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{mpsc::{channel, Receiver}, Arc, Condvar, Mutex}, time::Duration};
 
@@ -53,10 +53,20 @@ fn shelf(dir: &Path, kind: usize) -> HashMap<String, Vec<String>> {
     for n in new.or_else(|| fs::read_to_string(&kept).ok()).unwrap_or_default().lines() { all.entry(title(n)).or_default().push(n.into()); }
     all
 }
-/// `key`: `number of the console/name of the game`, or a path at GameBanana.
+/// `key`: `number of the console/name of the game`, `Badge/number` or `Images/number` at RetroAchievements, or `/path` at GameBanana.
 fn fetch(dir: &Path, shelves: &[Shelf; 3], key: &str) -> Option<(usize, Vec<u32>)> {
     if key.starts_with('/') { return Some(shrink(image::read(&ask("images.gamebanana.com", key, None)?)?, MOST)); }
     let (kind, game) = key.split_once('/')?;
+    if matches!(kind, "Badge" | "Images") {
+        // Given by the server, and made a name of file here.
+        if game.is_empty() || !game.bytes().all(|b| b.is_ascii_alphanumeric()) { return None; }
+        let kept = dir.join(kind).join(format!("{game}.img"));
+        if let Some(p) = fs::read(&kept).ok().and_then(|d| unpacked(&d)) { return Some(p); }
+        let p = shrink(image::read(&ask("media.retroachievements.org", &format!("/{key}.png"), None)?)?, MOST);
+        let _ = fs::create_dir_all(dir.join(kind));
+        let _ = fs::write(kept, packed(&p));
+        return Some(p);
+    }
     let kind = kind.parse().ok().filter(|&k: &usize| k < 3)?;
     let dir = dir.join(KINDS[kind]);
     let kept = dir.join(format!("{game}.img"));

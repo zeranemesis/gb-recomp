@@ -50,7 +50,7 @@ Le site ne connaît pas ce programme : il peut refuser les succès tant qu'il ne
 | `jit.rs`, `asm.rs` | code natif en mémoire et liens entre blocs ; assembleur x64 |
 | `gpu.rs`, `psg.rs`, `music.rs`, `bios.rs` | image, son, mélangeur de musique et fonctions du BIOS |
 | `console.rs`, `filter.rs`, `ui.rs`, `win.rs`, `zip.rs` | états, filtres, menus, fenêtre, archives |
-| `art.rs`, `image.rs` | jaquettes et images des mods |
+| `art.rs`, `image.rs` | jaquettes, badges des succès et images des mods |
 | `mods.rs` | patchs, et recherche sur GameBanana |
 | `ra.rs`, `net.rs` | règles des succès ; échanges avec les sites |
 

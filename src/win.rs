@@ -260,7 +260,7 @@ struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, mix
     /// Message shown over the picture, and for how many more.
     note: (String, u32),
     /// A state being saved or loaded.
-    effect: Option<ui::Effect>, ra: Ra }
+    effect: Option<ui::Effect>, ra: Ra, art: Art }
 
 impl Window {
     unsafe fn open(title: &str) -> Window {
@@ -272,7 +272,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, keys: [0; 10], note: (String::new(), 0), effect: None, ra: Ra::start() }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, keys: [0; 10], note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")) }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -367,7 +367,7 @@ impl Window {
         let over = self.note.1 > 0 || self.effect.is_some() || !self.ra.toasts.is_empty();
         if self.note.1 > 0 { self.note.1 -= 1; ui::stamp(dots, pw, &self.note.0); }
         if self.effect.as_mut().is_some_and(|e| !e.draw(dots, pw)) { self.effect = None; }
-        if self.ra.toasts.front_mut().is_some_and(|t| !t.draw(dots, pw, &self.ra.badges)) { self.ra.toasts.pop_front(); }
+        if self.ra.toasts.front_mut().is_some_and(|t| !t.draw(dots, pw, &self.art.map)) { self.ra.toasts.pop_front(); }
         (self.dib.w, self.dib.h) = (pw as i32, -(ph as i32));
         let dc = GetDC(self.hwnd);
         SetStretchBltMode(dc, 3);
@@ -460,15 +460,18 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         // Every five seconds.
         if tick % 300 == 0 && !battery.keep(c) { w.say("SAUVEGARDE IMPOSSIBLE"); }
         if let Some(t) = w.ra.poll(cfg, Some(e)) { w.say(&t); }
+        // Pictures of the achievements just won, or being read.
+        let mut wanted: Vec<String> = w.ra.toasts.iter().map(|t| t.badge.clone()).collect();
+        if let Some(p) = &pause { wanted.extend(p.wanted(&w.ra.book)); }
+        w.art.poll(wanted);
         if let Some(p) = &mut pause {
             stale = 0xFFFF;
             w.pad_input();
             let choice = p.update(&w.input, cfg, &w.ra.book);
-            if let Some(b) = p.badge(&w.ra.book).map(String::from) { w.ra.badge(&b); }
             let wide = size.0 * ui::H / size.1;
             screen.fill(0);
             ui::picture(&mut screen, &c.source(), ((ui::W - wide) / 2, 0, wide, ui::H), true);
-            p.draw(&mut screen, cfg, &title, size, (&w.ra.book, &w.ra.badges), tick);
+            p.draw(&mut screen, cfg, &title, size, (&w.ra.book, &w.art.map), tick);
             w.menus(&screen);
             w.hush(cfg.volume);
             w.wait(TICK);
@@ -577,7 +580,6 @@ pub fn launcher(dir: Option<&Path>) {
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
     l.mods = config_path().with_file_name("mods");
-    let mut art = Art::start(config_path().with_file_name("images"));
     // Where the last question to GameBanana is answered: older ones no longer matter.
     let mut web: Option<Receiver<Result<mods::Page, String>>> = None;
     unsafe {
@@ -627,8 +629,8 @@ pub fn launcher(dir: Option<&Path>) {
                 Some((_, Err(why))) => Err(why.as_str()),
                 None => Err("..."),
             };
-            art.poll(l.wanted());
-            l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &art.map);
+            w.art.poll(l.wanted());
+            l.draw(&mut screen, shown.as_ref().map_err(|e| *e), &w.art.map);
             w.menus(&screen);
             w.wait(TICK);
         }

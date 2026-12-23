@@ -1,11 +1,10 @@
 //! RetroAchievements over the network, on a thread of its own: the game never waits for the server.
 //! Only the "softcore" mode is claimed: saved states and going back in time are allowed there.
-use crate::{console::Console, image, mods::code, ra::{md5, Book, Json}, ui::{Pictures, Config, Toast, Waiting}, zip::Entry};
+use crate::{console::Console, mods::code, ra::{md5, Book, Json}, ui::{Config, Toast, Waiting}, zip::Entry};
 use std::{collections::VecDeque, ffi::c_void, ptr::null, sync::mpsc::{channel, Receiver, Sender}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
 
 const HOST: &str = "retroachievements.org";
 const MODS: &str = "gamebanana.com";
-const IMAGES: &str = "media.retroachievements.org";
 /// Who asks, honestly: the server refuses or limits programs it does not know.
 const AGENT: &str = concat!("gb-recomp/", env!("CARGO_PKG_VERSION"));
 
@@ -62,10 +61,9 @@ enum Job {
     /// `turn` tells the answer of this game from the one before.
     Open { turn: u32, user: String, token: String, game: Entry },
     Award(Waiting, String),
-    Badge(String),
     Ping { user: String, token: String, game: u32, hash: String },
 }
-enum News { Login(Result<(String, String), String>), Open(u32, Result<(Book, String), String>), Awarded(Waiting), Badge(String, Option<(usize, Vec<u32>)>) }
+enum News { Login(Result<(String, String), String>), Open(u32, Result<(Book, String), String>), Awarded(Waiting) }
 
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn open(user: &str, token: &str, game: &Entry) -> Result<(Book, String), String> {
@@ -93,19 +91,18 @@ fn work(jobs: Receiver<Job>, news: Sender<News>) {
                 // Kept for later unless the server has it.
                 match request(&f) { Err(e) if !e.starts_with("User already has") => continue, _ => News::Awarded(w) }
             }
-            Job::Badge(name) => { let p = ask(IMAGES, &format!("/Badge/{name}.png"), None).and_then(|d| image::read(&d)); News::Badge(name, p) }
             Job::Ping { user, token, game, hash } => { let _ = request(&[("r", "ping"), ("u", &user), ("t", &token), ("g", &game.to_string()), ("h", "0"), ("x", &hash)]); continue; }
         };
         if news.send(n).is_err() { return; }
     }
 }
 
-pub struct Ra { to: Sender<Job>, from: Receiver<News>, turn: u32, hash: String, pub book: Book, pub badges: Pictures, pub toasts: VecDeque<Toast>, beat: Instant }
+pub struct Ra { to: Sender<Job>, from: Receiver<News>, turn: u32, hash: String, pub book: Book, pub toasts: VecDeque<Toast>, beat: Instant }
 impl Ra {
     pub fn start() -> Ra {
         let ((to, jobs), (news, from)) = (channel(), channel());
         std::thread::spawn(move || work(jobs, news));
-        Ra { to, from, turn: 0, hash: String::new(), book: Book::default(), badges: Pictures::new(), toasts: VecDeque::new(), beat: Instant::now() }
+        Ra { to, from, turn: 0, hash: String::new(), book: Book::default(), toasts: VecDeque::new(), beat: Instant::now() }
     }
     fn send(&self, j: Job) { let _ = self.to.send(j); }
     /// A game starts.
@@ -115,12 +112,6 @@ impl Ra {
     }
     pub fn close(&mut self) { self.turn += 1; self.book = Book::default(); self.toasts.clear(); }
     fn retry(&mut self, cfg: &Config) { self.beat = Instant::now(); for w in cfg.waiting.iter().filter(|w| w.user == cfg.user) { self.send(Job::Award(w.clone(), cfg.token.clone())); } }
-    /// The picture of an achievement is needed.
-    pub fn badge(&mut self, name: &str) {
-        if self.badges.contains_key(name) || name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric()) { return; }
-        self.badges.insert(name.into(), None);
-        self.send(Job::Badge(name.into()));
-    }
     /// Once for each picture shown: what the player asks, and what came back. Something to say, now and then.
     /// `game`: the one being played, for a player who connects in the middle of it.
     pub fn poll(&mut self, cfg: &mut Config, game: Option<&Entry>) -> Option<String> {
@@ -137,12 +128,11 @@ impl Ra {
                 News::Login(Ok((user, token))) => { (cfg.user, cfg.token, cfg.said) = (user, token, "CONNECTE".into()); if let Some(g) = game { self.open(cfg, g); } }
                 News::Login(Err(why)) => cfg.said = why,
                 News::Open(turn, r) if turn == self.turn => match r {
-                    Ok((book, hash)) => { say = Some(format!("RETROACHIEVEMENTS: {} SUCCES SUR {}", book.got(), book.list.len())); (self.book, self.hash) = (book, hash); }
+                    Ok((book, hash)) => { self.toasts.push_back(Toast::new(book.title.clone(), format!("{} SUCCES SUR {}", book.got(), book.list.len()), book.icon.clone())); (self.book, self.hash) = (book, hash); }
                     Err(why) => say = Some(format!("RETROACHIEVEMENTS: {why}")),
                 },
                 News::Open(..) => {}
                 News::Awarded(w) => cfg.waiting.retain(|o| *o != w),
-                News::Badge(name, p) => { self.badges.insert(name, p); }
             }
         }
         say
@@ -154,7 +144,6 @@ impl Ra {
         for &k in &won {
             let t = &self.book.list[k];
             let (title, text, badge, id) = (t.title.clone(), t.text.clone(), t.badge.clone(), t.id);
-            self.badge(&badge);
             self.toasts.push_back(Toast::new(title, text, badge));
             let w = Waiting { user: cfg.user.clone(), id, hash: self.hash.clone(), when: now() };
             cfg.waiting.push(w.clone());
