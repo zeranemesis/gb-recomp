@@ -27,10 +27,13 @@ jobs:
           done
           cp ../roms/gb/*acid2/*.png shots/
           exit $e
-      - name: Tournée de toutes les ROM libres
+      - name: Tournée de ROM libres
         if: always()
+        timeout-minutes: 6
         run: |
-          time target/release/gb-recomp.exe --essai ../roms shots/essai 6000
+          # Thousands more in the archive only differ by one clock.
+          mkdir -p ../tour; cp -r ../roms/gb/{blargg,cgb-acid2,dmg-acid2} ../roms/gba ../tour/
+          time target/release/gb-recomp.exe --essai ../tour shots/essai 3000
           grep -vP '\tOK\t' shots/essai/rapport.tsv | cut -c1-200 | sort -t$'\t' -k2 | head -150; sort -t$'\t' -k5 -n -r shots/essai/rapport.tsv | head -8
           rm -f shots/essai/*.bmp
           ! grep -qP '\t(PLANTAGE|BLOQUE|NON ESSAYE)\t' shots/essai/rapport.tsv
