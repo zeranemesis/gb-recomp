@@ -7,6 +7,9 @@ $cfg = "$env:APPDATA\gb-recomp"; New-Item -ItemType Directory -Force $cfg | Out-
 $bad = 0
 # A mod beside its game: one letter of its title.
 [IO.File]::WriteAllBytes("$roms\cgb-acid2 - essai.ips", [byte[]](0x50,0x41,0x54,0x43,0x48, 0,1,0x34, 0,1, 0x41, 0x45,0x4F,0x46))
+# A free game under a well-known name: its cover and its mods come from the Internet. And a save that must stay.
+Copy-Item "$roms\stripes.gba" "$roms\Pokemon - Emerald Version (USA, Europe).gba"
+New-Item -ItemType Directory -Force "$cfg\sauvegardes" | Out-Null; [IO.File]::WriteAllText("$cfg\sauvegardes\cgb-acid2.gbc.sav", 'x')
 function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 160 }
 function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
 function Check($what, $ok) { "FENETRE ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
@@ -33,6 +36,14 @@ Key 27; Key 38; Key 13; Start-Sleep 2; Check 'retour au lanceur' (!$p.HasExited)
 Key 13; Key 38; Key 13; Shot '13a-mods'; Key 13; Start-Sleep 2; Key 116; Shot '13b-mod'; Start-Sleep 1
 Check 'mod et ses propres etats' (Test-Path "$cfg\sauvegardes\cgb-acid2 + cgb-acid2 - essai.gbc.1.etat")
 Key 27; Key 38; Key 13; Start-Sleep 1
+Key 27; foreach ($k in 80,79,75,69) { Key $k }; Start-Sleep 8; Shot '13c-jaquette'
+Check 'jaquette recue' (Test-Path "$cfg\images\GBA\Pokemon*.img")
+Key 13; Key 38; Key 13; Key 13; Start-Sleep 8; Shot '13d-mods'; Key 13; Start-Sleep 8; Shot '13e-fiche'; Key 27; Key 27; Key 27
+# Disk: the states of the first game, then every picture.
+Key 9; Key 38; Key 13; Start-Sleep 1; Shot '13f-disque'; foreach ($i in 1..3) { Key 40 }; Key 13; Shot '13g-etats'
+Key 13; Check 'suppression confirmee' (State 1); Key 13; Start-Sleep 1
+Check 'etats supprimes' (!(State 1) -and !(State 2)); Check 'etat du mod et sauvegarde gardes' ((Test-Path "$cfg\sauvegardes\cgb-acid2 + *.etat") -and (Test-Path "$cfg\sauvegardes\cgb-acid2.gbc.sav"))
+Key 27; foreach ($i in 1..3) { Key 38 }; Key 13; Key 13; Start-Sleep 2; Check 'images effacees' (!(Test-Path "$cfg\images\*\*.img")); Shot '13h-disque'; Key 27
 [void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
 $t = [IO.File]::ReadAllText("$cfg\reglages.txt")
 Check 'reglages gardes' ($t.Contains('recent=cgb-acid2.gbc') -and $t.Contains('filtre=3') -and $t.Contains($roms))
