@@ -1,0 +1,3 @@
+# No DLL to install: the C runtime goes into the program. Baseline CPU on purpose, so that it runs on every PC.
+[target.'cfg(target_env = "msvc")']
+rustflags = ["-C", "target-feature=+crt-static"]

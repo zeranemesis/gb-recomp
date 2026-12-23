@@ -1,0 +1,32 @@
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+defaults: { run: { shell: bash } }
+jobs:
+  exactitude:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: ROM de test libres
+        run: |
+          mkdir -p ../roms/gb
+          curl -fsSL --retry 3 -o ../gb.zip https://github.com/c-sp/game-boy-test-roms/releases/download/v7.0/game-boy-test-roms-v7.0.zip
+          unzip -q ../gb.zip -d ../roms/gb
+          git clone -q --depth 1 https://github.com/jsmolka/gba-tests ../roms/gba
+      - run: cargo test --release --no-fail-fast
+      - run: GB_TEST_ROMS="$(cygpath -m "$PWD/../roms")" cargo test --release public_test_roms -- --ignored --nocapture
+      - name: Images et vitesse
+        if: always()
+        run: |
+          mkdir -p shots; cargo build -q --release; stat -c '%s octets' target/release/gb-recomp.exe
+          e=0
+          for r in ../roms/gb/cgb-acid2/*.gbc ../roms/gb/dmg-acid2/*.gb ../roms/gba/ppu/*.gba; do
+            echo "== $r"; target/release/gb-recomp.exe "$r" 600 "shots/$(basename "$r").bmp" || e=1
+          done
+          cp ../roms/gb/*acid2/*.png shots/
+          exit $e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }

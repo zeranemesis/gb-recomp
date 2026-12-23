@@ -1,0 +1,10 @@
+target/
+*.sfc
+*.smc
+*.zip
+*.sav
+*.bin
+*.gb
+*.gbc
+*.gba
+*.sgb
