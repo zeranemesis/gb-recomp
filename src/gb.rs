@@ -146,6 +146,7 @@ impl Gb {
         if self.chip == Chip::None { self.io.on = 1; }
         self.mem[PAL..PAL + 128].fill(0xFF);
         self.psg = Psg::new(false);
+        self.psg.color = self.color as u8;
         self.io.ev_at = 0;
         self.io.phase = 1;
         self.io.y = 153;
@@ -365,7 +366,7 @@ impl Gb {
             0x05 => { self.cpu.timed = 1; self.count(); self.io.r[5] }
             0x07 => raw | 0xF8,
             0x0F => raw | 0xE0,
-            0x10..=0x3F => { self.sound(); self.psg.read(r - 0x10) }
+            0x10..=0x3F => { self.cpu.timed = 1; self.sound(); self.psg.read(r - 0x10) }
             0x41 => { let m = self.mode(); if m == 2 || self.io.first != 0 { self.cpu.timed = 1; } 0x80 | raw & 0x78 | (self.ly() == self.io.r[0x45]) as u8 * 4 | m }
             0x44 => self.ly(),
             _ if !self.color => 0xFF,

@@ -21,7 +21,9 @@ pub struct Cpu {
     /// R13, R14 and SPSR of the other modes; R8 to R12 of the user and of the fast interrupt.
     banks: [[u32; 3]; 6], high: [[u32; 5]; 2],
     /// Inside a BIOS call that waits for these interrupts.
-    pub waiting: u32, spare: u32,
+    pub waiting: u32,
+    /// What stays readable of the BIOS: the last instruction it fetched.
+    pub bios: u32,
 }
 const CYC: i32 = offset_of!(Cpu, cyc) as i32; const NEXT: i32 = offset_of!(Cpu, next) as i32; const KEY: i32 = offset_of!(Cpu, key) as i32;
 const N: i32 = offset_of!(Cpu, n) as i32; const Z_: i32 = offset_of!(Cpu, z) as i32; const C_: i32 = offset_of!(Cpu, c) as i32; const V_: i32 = offset_of!(Cpu, v) as i32;
@@ -56,9 +58,11 @@ impl Cpu {
 }
 
 extern "win64" fn get_status(m: &mut Gba, saved: u32) -> u32 { if saved != 0 { m.cpu.spsr } else { m.cpu.cpsr() } }
-/// `what`: 1 for the control byte, 8 for the flags, 16 for the saved register.
+/// `what`: 1 for the control byte, 8 for the flags, 16 for the saved register, 32 to take the value from there.
 extern "win64" fn set_status(m: &mut Gba, v: u32, what: u32) {
     let c = &mut m.cpu;
+    // Without a saved status, nothing comes back.
+    let v = if what & 32 == 0 { v } else if bank(c.mode) != 0 { c.spsr } else { return };
     let mask = (if what & 8 != 0 { 0xFF00_0000 } else { 0 }) | if what & 1 != 0 { 0xFF } else { 0 };
     if what & 16 != 0 { c.spsr = c.spsr & !mask | v & mask; return; }
     if what & 8 != 0 { c.set_flags(v); }
@@ -68,6 +72,7 @@ extern "win64" fn set_status(m: &mut Gba, v: u32, what: u32) {
 extern "win64" fn comeback(m: &mut Gba, to: u32) {
     let s = m.cpu.spsr;
     m.cpu.set_cpsr(s);
+    if m.cpu.bios == 0xE25E_F004 { m.cpu.bios = 0xE55E_C002; }
     m.cpu.key = if s & 0x20 != 0 { to | T } else { to & !3 };
 }
 /// The store returning to `at` must leave the native code: an interrupt, a halt, or its own code was rewritten.
@@ -169,6 +174,8 @@ fn arm(x: u32, at: u32) -> Do {
             if !bit(21) { return GetStatus { rd: r(12), saved: bit(22) }; }
             SetStatus { what: (x >> 16 & 9) as u8 | (bit(22) as u8) << 4, b: if k == 1 { imm() } else { Shift(r(0), 0, 0) } }
         }
+        // A comparison to R15 is an old way to bring the saved status back.
+        0 | 1 if x >> 23 & 3 == 2 && r(12) == 15 => SetStatus { what: 32 | 9, b: Imm(0, 0) },
         k @ (0 | 1) => {
             let b = if k == 1 { imm() } else if bit(4) { By(r(0), (x >> 5 & 3) as u8, r(8)) } else { shift(r(0), (x >> 5 & 3) as u8, (x >> 7 & 31) as u8) };
             Alu { op: r(21), s: bit(20), rd: r(12), rn: r(16), b }
@@ -741,7 +748,7 @@ impl Tr<'_> {
         let kept = std::mem::take(&mut self.late);
         let done = if !slow_only && !jumps { Some(self.a.jmp()) } else { None };
         for s in slow { self.a.land(s); }
-        let (pc, next) = (self.i.at + 12, self.next());
+        let (pc, next) = (self.i.at + if self.t { 6 } else { 12 }, self.next());
         self.a.movi(RDX, w); self.a.movi(R8, pc);
         self.far(several as usize);
         if jumps { let e = self.j.exit; self.a.jmp_to(e); return false; }

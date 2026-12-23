@@ -150,6 +150,7 @@ impl Gba {
         self.cpu.r = [0; 16];
         for (mode, sp) in [(0x13, 0x0300_7FE0), (0x12, 0x0300_7FA0), (0x1F, 0x0300_7F00)] { self.cpu.set_mode(mode); (self.cpu.r[13], self.cpu.r[14], self.cpu.spsr) = (sp, 0, 0); }
         self.cpu.waiting = 0;
+        self.cpu.bios = 0xE129_F000;
     }
 
     // ---- Memory map ----
@@ -209,7 +210,7 @@ impl Gba {
         if page != 0 { return plain(page.wrapping_add(at as usize) as *const u8); }
         if let Some(p) = Self::small(at) { return plain(&self.mem[p]); }
         match at >> 24 {
-            0 if at < 0x4000 => 0xE3A0_2004 >> ((at & 3) * 8) & if n == 4 { !0 } else { (1 << (n * 8)) - 1 },
+            0 if at < 0x4000 => self.cpu.bios >> ((at & 3) * 8) & if n == 4 { !0 } else { (1 << (n * 8)) - 1 },
             4 => {
                 self.late();
                 match n { 1 => self.register(at & !1) as u32 >> ((at & 1) * 8) & 255, 2 => self.register(at) as u32, _ => self.register(at) as u32 | (self.register(at + 2) as u32) << 16 }
@@ -225,7 +226,8 @@ impl Gba {
     pub fn write32(&mut self, at: u32, v: u32, first: bool) { let p = at as usize >> 15; self.cpu.cyc += if first { self.map.n32[p] } else { self.map.s32[p] } as u64; self.write(at, v, 4); }
 
     pub fn write(&mut self, at: u32, v: u32, size: u32) {
-        let at = at & !(size - 1);
+        let odd = at & (size - 1);
+        let at = at - odd;
         let page = self.map.wr.get(at as usize >> 15).copied().unwrap_or(0);
         let place = if page != 0 { Some(page.wrapping_add(at as usize).wrapping_sub(self.mem.as_ptr() as usize)) } else { Self::small(at) };
         if let Some(p) = place {
@@ -244,7 +246,7 @@ impl Gba {
             }
             8 if self.clock && (0x0800_00C4..0x0800_00CA).contains(&at) => { self.pins(at & 0xFF, v as u8); if size == 4 { self.pins(at + 2 & 0xFF, (v >> 16) as u8); } }
             13 if self.kept == Kept::Eeprom => self.eeprom_write(v & 1),
-            14 | 15 => self.kept_write(at & 0xFFFF, (v >> ((at & (size - 1)) * 8)) as u8),
+            14 | 15 => self.kept_write((at | odd) & 0xFFFF, (v >> (odd * 8)) as u8),
             _ => {}
         }
     }
@@ -706,6 +708,7 @@ unsafe fn run(m: *mut Gba, out: &mut Vec<u32>) {
             (*m).cpu.set_mode(0x92);
             ((*m).cpu.spsr, (*m).cpu.r[14], (*m).cpu.key) = (status, back, 0x18);
             (*m).cpu.cyc += 3;
+            (*m).cpu.bios = 0xE25E_F004;
         }
     }
     if (*m).cpu.halt != 0 { (*m).cpu.cyc = (*m).cpu.cyc.max((*m).cpu.next); return; }

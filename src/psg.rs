@@ -23,7 +23,9 @@ pub struct Psg {
     v: [Voice; 4],
     /// Registers FF10 to FF2F as written, then the waves: two banks on the Advance.
     regs: [u8; 32], pub wave: [[u8; 16]; 2],
-    step: u8, sweep: u8, sweeping: u8, pub on: u8, noise: u16, pub advance: u8, spare: u8,
+    step: u8, sweep: u8, sweeping: u8, pub on: u8, noise: u16, pub advance: u8, pub color: u8,
+    /// The sweep works on its own copy of the note, and remembers whether it went down.
+    shadow: u16, down: u8,
 }
 const DUTY: [u8; 4] = [0b1000_0000, 0b1000_0001, 0b1110_0001, 0b0111_1110];
 /// Bits that always read 1.
@@ -31,7 +33,7 @@ const MASK: [u8; 32] = [0x80, 0x3F, 0, 0xFF, 0xBF, 0xFF, 0x3F, 0, 0xFF, 0xBF, 0x
 
 impl Psg {
     pub fn new(advance: bool) -> Psg {
-        let mut p = Psg { at: 0, sum: [0; 2], into: 0, until: STEP, v: [Voice { timer: 64, period: 64, ..Voice::default() }; 4], regs: [0; 32], wave: [[0; 16]; 2], step: 0, sweep: 0, sweeping: 0, on: 1, noise: 0x7FFF, advance: advance as u8, spare: 0 };
+        let mut p = Psg { at: 0, sum: [0; 2], into: 0, until: STEP, v: [Voice { timer: 64, period: 64, ..Voice::default() }; 4], regs: [0; 32], wave: [[0; 16]; 2], step: 0, sweep: 0, sweeping: 0, on: 1, noise: 0x7FFF, advance: advance as u8, color: 0, shadow: 0, down: 0 };
         if !advance { for (r, v) in [(1, 0x80), (2, 0xF3), (0x14, 0x77), (0x15, 0xF3)] { p.regs[r] = v; } }
         p
     }
@@ -104,7 +106,7 @@ impl Psg {
             if self.sweep == 0 {
                 let r = self.regs[0];
                 self.sweep = if r >> 4 & 7 == 0 { 8 } else { r >> 4 & 7 };
-                if r >> 4 & 7 != 0 { let f = self.swept(); if f < 2048 && r & 7 != 0 { self.v[0].freq = f; self.v[0].period = (2048 - f as u32) * 4; self.regs[3] = f as u8; self.regs[4] = self.regs[4] & !7 | (f >> 8) as u8; self.swept(); } }
+                if r >> 4 & 7 != 0 { let f = self.swept(); if f < 2048 && r & 7 != 0 { self.shadow = f; self.v[0].freq = f; self.v[0].period = (2048 - f as u32) * 4; self.regs[3] = f as u8; self.regs[4] = self.regs[4] & !7 | (f >> 8) as u8; self.swept(); } }
             }
         }
         if self.step == 7 {
@@ -120,7 +122,8 @@ impl Psg {
     }
     fn shorten(&mut self, k: usize) { let v = &mut self.v[k]; if v.len > 0 { v.len -= 1; if v.len == 0 { v.on = 0; } } }
     fn swept(&mut self) -> u16 {
-        let (f, r) = (self.v[0].freq, self.regs[0]);
+        let (f, r) = (self.shadow, self.regs[0]);
+        self.down |= r & 8;
         let d = f >> (r & 7);
         let f = if r & 8 != 0 { f.wrapping_sub(d) } else { f + d };
         if f > 2047 && r & 8 == 0 { self.v[0].on = 0; }
@@ -131,29 +134,32 @@ impl Psg {
     pub fn read(&self, r: usize) -> u8 {
         match r {
             0x16 => self.on << 7 | 0x70 | (0..4).fold(0, |s, k| s | self.v[k].on << k),
-            0x20..=0x2F => self.wave[self.hidden()][r - 0x20],
+            0x20..=0x2F => match self.wave_at(r - 0x20) { Some(k) => self.wave[self.hidden()][k], None => 0xFF },
             _ => self.regs[r] | MASK[r],
         }
     }
     /// The bank of waves that is not played can be written.
     fn hidden(&self) -> usize { if self.advance != 0 { (!self.regs[0x0A] >> 6 & 1) as usize } else { 0 } }
+    /// While the wave plays, the Color only reaches the byte being played, and the first model next to nothing.
+    fn wave_at(&self, k: usize) -> Option<usize> { if self.advance != 0 || self.v[2].on == 0 { Some(k) } else if self.color != 0 { Some(self.v[2].place as usize >> 1 & 15) } else { None } }
     pub fn write(&mut self, r: usize, x: u8) {
-        if r >= 0x20 { let b = self.hidden(); self.wave[b][r - 0x20] = x; return; }
+        if r >= 0x20 { let b = self.hidden(); if let Some(k) = self.wave_at(r - 0x20) { self.wave[b][k] = x; } return; }
         if r == 0x16 {
             let on = x >> 7;
-            if on < self.on { self.regs = [0; 32]; for v in &mut self.v { *v = Voice { timer: 64, period: 64, len: if self.advance == 0 { v.len } else { 0 }, ..Voice::default() }; } self.sweeping = 0; }
+            if on < self.on { self.regs = [0; 32]; for v in &mut self.v { *v = Voice { timer: 64, period: 64, len: if self.advance | self.color == 0 { v.len } else { 0 }, ..Voice::default() }; } self.sweeping = 0; }
             if on > self.on { self.step = 0; self.until = STEP; }
             self.on = on;
             return;
         }
         // Without power, only the lengths of the first model take something.
-        if self.on == 0 && (self.advance != 0 || !matches!(r, 1 | 6 | 0x0B | 0x10)) { return; }
+        if self.on == 0 { if self.advance | self.color == 0 && matches!(r, 1 | 6 | 0x0B | 0x10) { self.v[r / 5].len = if r == 0x0B { 256 - x as u16 } else { 64 - (x as u16 & 63) }; } return; }
         let old = std::mem::replace(&mut self.regs[r], x);
         if r >= 0x14 { return; }
         let k = r / 5;
         match r % 5 {
             1 => self.v[k].len = if k == 2 { 256 - x as u16 } else { 64 - (x as u16 & 63) },
             0 | 2 => {
+                if r == 0 && self.down != 0 && x & 8 == 0 { self.v[0].on = 0; }
                 // Some games change the volume of a playing voice this way.
                 if r % 5 == 2 && k != 2 && self.v[k].on != 0 && old & 7 == 0 && x & 8 != 0 && old & 8 != 0 { self.v[k].volume = self.v[k].volume + 1 & 15; }
                 if !self.dac(k) { self.v[k].on = 0; }
@@ -182,6 +188,7 @@ impl Psg {
         if k == 3 { self.noise = 0x7FFF; let x = self.regs[0x12]; let d = x as u32 & 7; v.timer = (if d == 0 { 8 } else { d * 16 }) << (x >> 4); }
         if k == 0 {
             let s = self.regs[0];
+            (self.shadow, self.down) = (self.v[0].freq, 0);
             self.sweep = if s >> 4 & 7 == 0 { 8 } else { s >> 4 & 7 };
             self.sweeping = (s & 0x77 != 0) as u8;
             if s & 7 != 0 { self.swept(); }

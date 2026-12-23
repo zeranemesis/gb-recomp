@@ -8,6 +8,7 @@ pub const CODE: [(usize, u32); 7] = [(0x18, 0xEA00_0042), (0x128, 0xE92D_500F), 
 pub extern "win64" fn call(m: &mut Gba, n: u32, at: u32) {
     let [a, b, c, d] = [m.cpu.r[0], m.cpu.r[1], m.cpu.r[2], m.cpu.r[3]];
     m.cpu.cyc += 40;
+    m.cpu.bios = 0xE3A0_2004;
     match n {
         0 => {
             let to = if m.mem[crate::gba::IWRAM + 0x7FFA] != 0 { 0x0200_0000 } else { 0x0800_0000 };
