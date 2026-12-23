@@ -36,29 +36,36 @@ fn gba(rom: Vec<u8>, thumb: bool) -> Option<bool> {
     Some(c.cpu.r[if thumb { 7 } else { 12 }] == 0)
 }
 
-#[test]
-#[ignore = "needs GB_TEST_ROMS"]
-fn public_test_roms() {
+/// Every ROM of a folder. Those named in `must` have no excuse; the rest is a measure of exactness.
+fn all(dir: &str, least: usize, must: &[&str]) {
     let root = PathBuf::from(std::env::var("GB_TEST_ROMS").expect("GB_TEST_ROMS"));
-    let mut all = vec![];
-    for d in ["gb/blargg", "gb/mooneye-test-suite", "gba"] { files(&root.join(d), &mut all); }
+    let mut list = vec![];
+    files(&root.join(dir), &mut list);
     let (mut good, mut ran, mut bad) = (0, 0, vec![]);
-    for p in all {
+    for p in list {
         let name = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let old = name.ends_with(".gb") || name.ends_with(".gbc");
         // Pictures to look at, or made for another console.
         if !old && !name.ends_with(".gba") || ["/ppu/", "manual-only", "/utils/", "-sgb", "-S.gb"].iter().any(|k| name.contains(k)) { continue; }
         // Said first: a crash of native code leaves no message.
-        print!("{name} ");
+        println!("essai {name}");
         let rom = std::fs::read(&p).unwrap();
         let r = if old { gb(rom, name.contains("blargg")) } else { gba(rom, name.contains("thumb")) };
-        println!("{}", match r { Some(true) => "OK", Some(false) => "ECHEC", None => "SANS FIN" });
+        println!("{name} {}", match r { Some(true) => "OK", Some(false) => "ECHEC", None => "SANS FIN" });
         ran += 1;
         if r == Some(true) { good += 1; } else { bad.push(name); }
     }
-    println!("{good} sur {ran}");
-    // The instructions themselves have no excuse; the rest is a measure of exactness.
-    let must = ["cpu_instrs", "instr_timing", "arm/arm.gba", "thumb/thumb.gba"];
-    assert!(ran > 50, "ROM absentes");
+    println!("{dir} : {good} sur {ran}");
+    assert!(ran >= least, "ROM absentes");
     assert!(!bad.iter().any(|b| must.iter().any(|m| b.contains(m))), "{bad:?}");
 }
+
+#[test]
+#[ignore = "needs GB_TEST_ROMS"]
+fn public_blargg() { all("gb/blargg", 5, &["cpu_instrs", "instr_timing"]); }
+#[test]
+#[ignore = "needs GB_TEST_ROMS"]
+fn public_mooneye() { all("gb/mooneye-test-suite", 50, &[]); }
+#[test]
+#[ignore = "needs GB_TEST_ROMS"]
+fn public_gba() { all("gba", 8, &["arm/arm.gba", "thumb/thumb.gba"]); }
