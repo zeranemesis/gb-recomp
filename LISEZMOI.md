@@ -69,4 +69,8 @@ Aucune instruction d'un jeu n'est interprétée : chaque bloc est traduit à sa 
     cargo test --release
     target\release\gb-recomp.exe --bench jeu.gba 600 image.bmp
 
+Essayer tout seul chaque jeu d'un dossier : `gb-recomp.exe --essai dossier_des_jeux dossier_du_rapport [images par jeu]`. Le programme
+appuie sur les boutons, repart des écrans les moins vus, et note dans `rapport.tsv` les plantages, blocages, écrans vides ou figés
+et lenteurs. Interrompu, il reprend où il en était. Il ne finit pas les jeux et ne juge ni l'image ni le son.
+
 Non géré : câble entre deux consoles, Super Game Boy, classements et mode « hardcore » de RetroAchievements.

@@ -1,7 +1,7 @@
 //! gb-recomp: Game Boy, Color and Advance games turned into native code in memory, then run. No emulated processor, nothing of a game on the disk.
 #![windows_subsystem = "windows"]
 #![allow(function_casts_as_integer)]
-mod arm; mod art; mod asm; mod bios; mod console; mod disk; mod filter; mod gb; mod gba; mod gpu; mod image; mod jit; mod mods; mod music; mod net; mod psg; mod ra; mod sm83; mod ui; mod win; mod zip;
+mod arm; mod art; mod asm; mod bios; mod console; mod disk; mod filter; mod gb; mod gba; mod gpu; mod image; mod jit; mod mods; mod music; mod net; mod psg; mod ra; mod sm83; mod tour; mod ui; mod win; mod zip;
 #[cfg(test)] mod roms;
 
 /// Year, month, day, day of the week, hours, minutes, seconds.
@@ -21,6 +21,14 @@ fn full_speed() {
     unsafe { SetProcessInformation(GetCurrentProcess(), 4, &[1, 5, 0], 12); }
 }
 
+/// Pictures side by side in a file, each as rows of dots.
+fn bitmap(shots: &[Vec<Vec<u32>>], out: &str) -> std::io::Result<()> {
+    let (w, h) = (shots[0][0].len() * shots.len(), shots[0].len());
+    let mut o = b"BM".to_vec();
+    for v in [54 + (w * h * 4) as u32, 0, 54, 40, w as u32, h as u32, 1 | 32 << 16, 0, (w * h * 4) as u32, 0, 0, 0, 0] { o.extend(v.to_le_bytes()); }
+    for y in (0..h).rev() { for s in shots { for d in &s[y] { o.extend(d.to_le_bytes()); } } }
+    std::fs::write(out, o)
+}
 /// Plays a game without a window: its speed, and four moments side by side in a picture.
 fn bench(rom: &str, n: u32, out: &str) {
     let rom = std::fs::read(rom).expect("jeu");
@@ -34,11 +42,7 @@ fn bench(rom: &str, n: u32, out: &str) {
         if (f + 1) % (n / 4).max(1) == 0 { let s = c.source(); shots.push((0..s.h).map(|y| (0..s.w).map(|x| s.small(x, y, s.w, s.h)).collect::<Vec<_>>()).collect::<Vec<_>>()); }
     }
     println!("chargement {load:?}, {:.0} images/s", n as f64 / t.elapsed().as_secs_f64());
-    let (w, h) = (shots[0][0].len() * shots.len(), shots[0].len());
-    let mut o = b"BM".to_vec();
-    for v in [54 + (w * h * 4) as u32, 0, 54, 40, w as u32, h as u32, 1 | 32 << 16, 0, (w * h * 4) as u32, 0, 0, 0, 0] { o.extend(v.to_le_bytes()); }
-    for y in (0..h).rev() { for s in &shots { for d in &s[y] { o.extend(d.to_le_bytes()); } } }
-    std::fs::write(out, o).expect("image");
+    bitmap(&shots, out).expect("image");
 }
 
 fn main() {
@@ -46,6 +50,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bench", rom, n, out] => bench(rom, n.parse().expect("nombre d'images"), out),
+        ["--essai", dir, out] => tour::all(dir.as_ref(), out.as_ref(), 20000).expect("rapport"),
+        ["--essai", dir, out, n] => tour::all(dir.as_ref(), out.as_ref(), n.parse().expect("nombre d'images")).expect("rapport"),
+        ["--essai-un", n, shot] => tour::one(n.parse().expect("nombre d'images"), shot),
         [path, ..] => win::direct(std::path::Path::new(path)),
         [] => win::launcher(None),
     }

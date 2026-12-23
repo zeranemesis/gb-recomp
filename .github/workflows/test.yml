@@ -27,11 +27,40 @@ jobs:
           done
           cp ../roms/gb/*acid2/*.png shots/
           exit $e
+      - name: Tournée de toutes les ROM libres
+        if: always()
+        run: |
+          time target/release/gb-recomp.exe --essai ../roms shots/essai 6000
+          grep -vP '\tOK\t' shots/essai/rapport.tsv | cut -c1-200 | sort -t$'\t' -k2 | head -150; sort -t$'\t' -k5 -n -r shots/essai/rapport.tsv | head -8
+          rm -f shots/essai/*.bmp
+          ! grep -qP '\t(PLANTAGE|BLOQUE|NON ESSAYE)\t' shots/essai/rapport.tsv
       - name: Fenêtre
         if: always()
         run: |
           mkdir -p ../free; cp ../roms/gb/cgb-acid2/*.gbc ../roms/gb/dmg-acid2/*.gb ../roms/gba/ppu/*.gba ../free/
           powershell -NoProfile -ExecutionPolicy Bypass -File .github/window.ps1 "$(cygpath -w "$PWD/target/release/gb-recomp.exe")" "$(cygpath -w "$PWD/../free")" "$(cygpath -w "$PWD/shots/fenetre")"
+      # Covers and pictures of the mods belong to others: looked at here, never handed out.
+      - if: always()
+        run: rm -f shots/fenetre-13[c-h]-*.png
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with: { name: programme, path: "target/release/gb-recomp.exe\nLISEZMOI.md" }
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }
+  # A tag "v1.2.3" whose tests all pass becomes a release.
+  release:
+    needs: exactitude
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: programme, path: p }
+      - run: |
+          cd p; mv target/release/gb-recomp.exe .; zip ../gb-recomp-windows-x64.zip gb-recomp.exe LISEZMOI.md; cd ..
+          sha256sum gb-recomp-windows-x64.zip | tee somme.txt
+          printf '%s\n' "Lanceur et recompilation en code natif des jeux Game Boy, Game Boy Color et Game Boy Advance, pour Windows 64 bits. Aucun jeu n'est fourni." "" "Extraire le zip, lancer \`gb-recomp.exe\`, choisir le dossier de ses jeux." "" "Le programme n'est pas signé : Windows ou un antivirus peut prévenir au premier lancement. Première version, encore peu essayée avec de vrais jeux." "" "SHA-256 : \`$(cut -d' ' -f1 somme.txt)\`" > notes.md
+          gh release create "$GITHUB_REF_NAME" gb-recomp-windows-x64.zip -R "$GITHUB_REPOSITORY" --title "gb-recomp $GITHUB_REF_NAME" --notes-file notes.md --prerelease
+        env: { GH_TOKEN: "${{ github.token }}" }
