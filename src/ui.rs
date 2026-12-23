@@ -1119,7 +1119,11 @@ impl Launcher {
                 let up = ((1.0 - slow(self.still, 10)) * 10.0 * D as f32) as i32;
                 let place = [14 * D, 58 * D + up, 272 * D, 160 * D];
                 // The small one of the gallery until the large one comes.
-                match picture(&i.about.picture).or(picture(of)).or(if delete { None } else { cover }) { Some(p) => framed(s, place, p, Some(color)), None => curved(s, place, 12, PANEL) }
+                match picture(&i.about.picture).or(picture(of)).or(if delete { None } else { cover }) { Some(p) => framed(s, place, p, Some(color)), None => {
+                    // The cartridge of the game it is about.
+                    let (k, name) = i.about.picture.split_once('/').and_then(|(k, n)| Some((k.parse().ok().filter(|&k: &usize| k < 3)?, n))).unwrap_or((kind as usize, self.selected().map_or("", |g| &g.entry.name)));
+                    cartridge(s, [70 * D, place[1], 160 * D, place[3]], k, name);
+                } }
                 let from = at.saturating_sub(2).min(page.list.len().saturating_sub(5));
                 for (n, l) in page.list.iter().enumerate().skip(from).take(5) {
                     let (y, on) = (228 + (n - from) as i32 * 21, n == *at);
@@ -1129,7 +1133,7 @@ impl Launcher {
                     text(s, 22, y + 5, &t, if sure || !on { WHITE } else { BLACK });
                 }
                 panel(s, 298, 56, 334, 276, EDGE);
-                let all = told(&i.about.text);
+                let all = told(if i.about.text.is_empty() { "PATCH SANS DESCRIPTION." } else { &i.about.text });
                 for (k, l) in all.iter().skip(self.read).take(READ).enumerate() { text(s, 307, 66 + k as i32 * 12, l, if self.read + k == 0 { WHITE } else { PALE }); }
                 let long = all.len().saturating_sub(READ);
                 if long > 0 { let h = (252 * READ / all.len()) as i32; round(s, 627, 66, 3, 252, 1, BLACK); round(s, 627, 66 + (252 - h) * self.read as i32 / long as i32, 3, h, 1, color); }
