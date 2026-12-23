@@ -714,10 +714,8 @@ unsafe fn run(m: *mut Gba, out: &mut Vec<u32>) {
     if (*m).cpu.halt != 0 { (*m).cpu.cyc = (*m).cpu.cyc.max((*m).cpu.next); return; }
     while (*m).cpu.cyc < (*m).cpu.next {
         let key = (*m).cpu.key;
-        if (*m).jit.lone && TRACE > 0 { TRACE -= 1; let c = &(*m).cpu; eprintln!("{:08x} {:x?} n{} z{} c{} v{} m{:02x} ie{:x} if{:x}", key, c.r, c.n >> 31, (c.z == 0) as u8, c.c, c.v, c.mode, (*m).io.r[0x100], (*m).io.r[0x101]); }
         let mem = &raw mut (*m).mem as *mut u8;
         out.clear();
         (*m).jit.run(key, mem, |j, a| (*m).translate(j, a, key, out));
     }
 }
-pub static mut TRACE: u32 = 0;

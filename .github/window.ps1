@@ -1,0 +1,39 @@
+# Drives the real program with the keyboard: list, search, game, states, rewind, pause, settings, and a game given directly.
+param($exe, $roms, $out)
+Add-Type -AssemblyName System.Drawing, System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public class U { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int g,bool r); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h); [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e); }'
+$cfg = "$env:APPDATA\gb-recomp"; New-Item -ItemType Directory -Force $cfg | Out-Null
+[IO.File]::WriteAllText("$cfg\reglages.txt", "dossier=$roms`n")
+$bad = 0
+function Key($k) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep -m 60; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 160 }
+function Shot($name) { $b = New-Object Drawing.Bitmap 976, 579; $g = [Drawing.Graphics]::FromImage($b); $g.CopyFromScreen(0, 0, 0, 0, $b.Size); $b.Save("$out-$name.png") }
+function Check($what, $ok) { "FENETRE ${what}: $(if ($ok) { 'ok' } else { $script:bad++; 'ECHEC' })" }
+function Front($p) {
+    foreach ($i in 1..20) { $p.Refresh(); if ($p.HasExited -or $p.MainWindowHandle -ne 0) { break }; Start-Sleep -m 500 }
+    Check 'ouverte' (!$p.HasExited -and $p.MainWindowHandle -ne 0)
+    [void][U]::MoveWindow($p.MainWindowHandle, 0, 0, 976, 579, $true); [void][U]::SetForegroundWindow($p.MainWindowHandle); Start-Sleep 1
+}
+function State($n) { Test-Path "$cfg\sauvegardes\cgb-acid2.gbc.$n.etat" }
+$p = Start-Process $exe -PassThru; Front $p; Start-Sleep 1; Shot '1-liste'
+foreach ($k in 67,71,66) { Key $k }; Start-Sleep 1; Shot '2-recherche'
+Key 13; Shot '3-actions'; Key 13; Start-Sleep 2; Shot '4-jeu'
+Key 118; Shot '5-aucun-etat'; Key 116; Shot '6-sauve'; Start-Sleep 1; Check 'etat sauve (F5)' (State 1)
+# Another place, from the menu, in the middle of a slide.
+Key 27; Shot '7-pause'; Key 40; Key 13; Key 39; Shot '8-cartes'; Start-Sleep 1; Key 13; Start-Sleep 2; Check 'etat sauve (menu)' (State 2)
+Key 118; Shot '9-charge'; Start-Sleep 2
+foreach ($k in 9, 8) { [U]::keybd_event($k,0,0,[UIntPtr]::Zero); Start-Sleep 1; Shot "10-touche-$k"; [U]::keybd_event($k,0,2,[UIntPtr]::Zero); Start-Sleep -m 200 }
+# LCD filter, through the settings.
+Key 27; foreach ($i in 1..3) { Key 38 }; Key 13; Key 40; Key 40; Key 37; Shot '11-reglages'; Key 27; Key 27; Start-Sleep 1; Shot '12-lcd'
+$c = $p.TotalProcessorTime.TotalSeconds; Start-Sleep 4; $p.Refresh()
+"FENETRE processeur {0:n1} % d'un coeur, memoire {1:n1} Mo" -f (($p.TotalProcessorTime.TotalSeconds - $c) * 25), ($p.WorkingSet64 / 1MB)
+Key 27; Key 38; Key 13; Start-Sleep 2; Check 'retour au lanceur' (!$p.HasExited); Shot '13-retour'
+[void]$p.CloseMainWindow(); Check 'fermeture' ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
+$t = [IO.File]::ReadAllText("$cfg\reglages.txt")
+Check 'reglages gardes' ($t.Contains('recent=cgb-acid2.gbc') -and $t.Contains('filtre=3') -and $t.Contains($roms))
+Check 'aucun fichier a moitie ecrit' (!(Test-Path "$cfg\sauvegardes\*.tmp"))
+# A game of each other console, given as a file.
+foreach ($r in (Get-ChildItem $roms -Recurse -Include 'dmg-acid2.gb', 'stripes.gba')) {
+    $p = Start-Process $exe "`"$($r.FullName)`"" -PassThru; Front $p; Start-Sleep 1; Shot "14-$($r.BaseName)"
+    [void]$p.CloseMainWindow(); Check "fermeture $($r.Name)" ($p.WaitForExit(5000) -and $p.ExitCode -eq 0)
+}
+exit $bad

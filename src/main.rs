@@ -1,6 +1,7 @@
-//! gb-recomp: Game Boy, Color and Advance games turned into native code in memory, then run. No emulated processor, nothing on disk.
+//! gb-recomp: Game Boy, Color and Advance games turned into native code in memory, then run. No emulated processor, nothing of a game on the disk.
+#![windows_subsystem = "windows"]
 #![allow(function_casts_as_integer)]
-mod arm; mod asm; mod bios; mod filter; mod gb; mod gba; mod gpu; mod jit; mod music; mod psg; mod sm83;
+mod arm; mod asm; mod bios; mod console; mod filter; mod gb; mod gba; mod gpu; mod jit; mod music; mod net; mod png; mod psg; mod ra; mod sm83; mod ui; mod win; mod zip;
 #[cfg(test)] mod roms;
 
 /// Year, month, day, day of the week, hours, minutes, seconds.
@@ -12,29 +13,40 @@ pub fn local_time() -> (u64, u64, u64, u64, u64, u64, u64) {
     let [y, mo, w, d, h, mi, s, _] = t.map(|v| v as u64);
     (y, mo, d, w, h, mi, s)
 }
+/// Windows would run a program it finds unimportant on its slowest cores, or stretch its waits.
+fn full_speed() {
+    #[link(name = "kernel32")]
+    extern "system" { fn GetCurrentProcess() -> isize; fn SetProcessInformation(p: isize, what: i32, d: *const [u32; 3], size: u32) -> i32; }
+    // Power throttling: version 1, speed and timers under control, both off.
+    unsafe { SetProcessInformation(GetCurrentProcess(), 4, &[1, 5, 0], 12); }
+}
+
+/// Plays a game without a window: its speed, and four moments side by side in a picture.
+fn bench(rom: &str, n: u32, out: &str) {
+    let rom = std::fs::read(rom).expect("jeu");
+    let t = std::time::Instant::now();
+    let mut c = console::Console::new(rom).expect("jeu");
+    let load = t.elapsed();
+    let t = std::time::Instant::now();
+    let mut shots = vec![];
+    for f in 0..n {
+        c.frame(if f % 128 < 6 { 8 } else if f % 64 == 40 { 1 } else { 0 }, false);
+        if (f + 1) % (n / 4).max(1) == 0 { let s = c.source(); shots.push((0..s.h).map(|y| (0..s.w).map(|x| s.small(x, y, s.w, s.h)).collect::<Vec<_>>()).collect::<Vec<_>>()); }
+    }
+    println!("chargement {load:?}, {:.0} images/s", n as f64 / t.elapsed().as_secs_f64());
+    let (w, h) = (shots[0][0].len() * shots.len(), shots[0].len());
+    let mut o = b"BM".to_vec();
+    for v in [54 + (w * h * 4) as u32, 0, 54, 40, w as u32, h as u32, 1 | 32 << 16, 0, (w * h * 4) as u32, 0, 0, 0, 0] { o.extend(v.to_le_bytes()); }
+    for y in (0..h).rev() { for s in &shots { for d in &s[y] { o.extend(d.to_le_bytes()); } } }
+    std::fs::write(out, o).expect("image");
+}
 
 fn main() {
-    let a: Vec<String> = std::env::args().skip(1).collect();
-    let n: u32 = a[1].parse().unwrap();
-    let rom = std::fs::read(&a[0]).unwrap();
-    let press = |f: u32| if f % 128 < 6 { 8 } else if f % 64 == 40 { 1 } else { 0 };
-    macro_rules! go { ($m:ident, $kind:ident) => {{
-        let t = std::time::Instant::now();
-        let mut c = $m::Console::new(rom).unwrap();
-        let load = t.elapsed();
-        let t = std::time::Instant::now();
-        // Four moments side by side.
-        let mut shots = vec![];
-        for f in 0..n { c.keys = press(f); if std::env::var("STEP").is_ok() { c.step = true; } if std::env::var("AT").is_ok_and(|v| v.parse() == Ok(f)) { unsafe { gb::TRACE = 150000; gba::TRACE = 150000; } c.jit.lone = true; c.jit.flush(); c.marks.fill(0); } c.frame(); if (f + 1) % (n / 4) == 0 { let s = c.source(); shots.push((0..s.h).map(|y| { let k = s.scale[y].0 as usize; (0..s.w).map(|x| s.dots[y * s.stride + x * k]).collect::<Vec<_>>() }).collect::<Vec<_>>()); } }
-        if shots.iter().all(|s| s.iter().all(|l| l.iter().all(|&d| d == s[0][0]))) { print!("VIDE "); }
-        println!("{:?} chargement {load:?}, {} blocs, {:.0} images/s, {} blocs, key {:08x}, {} sons", c.$kind, c.ahead, n as f64 / t.elapsed().as_secs_f64(), c.jit.count, c.cpu.key, c.pcm.len());
-        if std::env::var("SEE").is_ok() { eprintln!("io {:02x?}", (0..0x60).map(|k| c.seen(0x0400_0000 + k)).collect::<Vec<_>>()); eprintln!("ie {:02x} if {:02x} lcdc {:02x} ime {} stat {:02x}", c.seen(0xFFFF), c.seen(0xFF0F), c.seen(0xFF40), 0, c.seen(0xFF41)); eprintln!("cyc {} next {} halt {}", c.cpu.cyc, c.cpu.next, c.cpu.halt); }
-        if let Ok(f) = std::env::var("MEM") { std::fs::write(f, &c.mem[..]).unwrap(); }
-        let (w, h) = (shots[0][0].len() * shots.len(), shots[0].len());
-        let mut o = b"BM".to_vec();
-        for v in [54 + (w * h * 4) as u32, 0, 54, 40, w as u32, h as u32, 1 | 32 << 16, 0, (w * h * 4) as u32, 0, 0, 0, 0] { o.extend(v.to_le_bytes()); }
-        for y in (0..h).rev() { for s in &shots { for d in &s[y] { o.extend(d.to_le_bytes()); } } }
-        std::fs::write(&a[2], o).unwrap();
-    }} }
-    if a[0].ends_with(".gba") { go!(gba, kept) } else { go!(gb, chip) }
+    full_speed();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--bench", rom, n, out] => bench(rom, n.parse().expect("nombre d'images"), out),
+        [path, ..] => win::direct(std::path::Path::new(path)),
+        [] => win::launcher(None),
+    }
 }

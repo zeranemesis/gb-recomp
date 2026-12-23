@@ -723,10 +723,9 @@ unsafe fn run(m: *mut Gb, out: &mut Vec<u32>) {
     while (*m).cpu.cyc < (*m).cpu.next {
         let (key, before) = ((*m).cpu.key, (*m).cpu.cyc);
         if (*m).cpu.ime == 2 { go(key | STEP, out); if (*m).cpu.ime == 2 { (*m).cpu.ime = 1; } return; }
-        if (*m).step { if TRACE > 0 { TRACE -= 1; let c = &(*m).cpu; eprintln!("{:05x} A{:02x} B{:02x}{:02x} D{:02x}{:02x} H{:02x}{:02x} sp{:04x} z{} c{} ly{} cyc{}", key, c.r[7], c.r[1], c.r[0], c.r[3], c.r[2], c.r[5], c.r[4], c.sp, (c.z == 0) as u8, c.c, (*m).io.y, c.cyc); } go(key | STEP, out); continue; }
+        if (*m).step { go(key | STEP, out); continue; }
         go(key, out);
         // Too close to the next event for the whole block.
         if (*m).cpu.cyc == before && (*m).cpu.next > before { go((*m).cpu.key | STEP, out); }
     }
 }
-pub static mut TRACE: u32 = 0;

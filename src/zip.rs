@@ -4,28 +4,32 @@ use std::{fs::File, io::{Cursor, Read, Seek, SeekFrom}, path::{Path, PathBuf}};
 #[derive(Clone, PartialEq, Debug)]
 pub enum Place { File(PathBuf), Packed { archive: PathBuf, at: u64, packed: u64, size: u64, method: u16 } }
 #[derive(Clone, PartialEq, Debug)]
-pub struct Entry { pub name: String, pub place: Place }
-/// Games of a folder, and the programs of the chips found with them.
+/// `kind`: number in `KINDS`.
+pub struct Entry { pub name: String, pub kind: u8, pub place: Place }
+impl Entry {
+    /// Two consoles may have a game of the same name: their saves must not meet.
+    pub fn id(&self) -> String { format!("{}.{}", self.name, KINDS[self.kind as usize].to_lowercase()) }
+}
 #[derive(Default, Clone)]
-pub struct Library { pub games: Vec<Entry>, parts: Vec<Entry> }
+pub struct Library { pub games: Vec<Entry> }
 
-const GAMES: [&str; 5] = ["sfc", "smc", "swc", "fig", "bs"];
-const PARTS: [&str; 9] = ["dsp1", "dsp1b", "dsp2", "dsp3", "dsp4", "st010", "st011", "st018", "cx4"];
+pub const KINDS: [&str; 3] = ["GB", "GBC", "GBA"];
+const GAMES: [&str; 3] = ["gb", "gbc", "gba"];
 /// Larger than any cartridge.
 const MOST: u64 = 64 << 20;
 
 fn split(name: &str) -> (&str, String) { name.rsplit_once('.').map_or((name, String::new()), |(n, e)| (n, e.to_ascii_lowercase())) }
-/// "DSP1 B (World) (Enhancement Chip)" and "dsp1b" are the same thing.
-fn part(stem: &str) -> String { stem.split('(').next().unwrap_or("").to_ascii_lowercase().replace([' ', '-'], "") }
+/// An archive in an archive is only opened to play: its console is told by the names around it.
+fn guess(names: &str) -> u8 { let n = names.to_ascii_lowercase(); if n.contains("gba") || n.contains("advance") { 2 } else if n.contains("gbc") || n.contains("color") { 1 } else { 0 } }
 
 impl Library {
     /// Looks into `dir`, the folders below it, and their archives; or into one archive.
     pub fn scan(dir: &Path) -> Library {
         let mut l = Library::default();
         if dir.is_file() { l.archive(dir, &dir.file_stem().unwrap_or_default().to_string_lossy()); } else { l.folder(dir, 0); }
-        l.games.sort_by_cached_key(|g| g.name.to_lowercase());
+        l.games.sort_by_cached_key(|g| (g.name.to_lowercase(), g.kind));
         // The same game in a file and in an archive: the file wins, it came first.
-        l.games.dedup_by(|b, a| a.name == b.name);
+        l.games.dedup_by(|b, a| a.name == b.name && a.kind == b.kind);
         l
     }
     fn folder(&mut self, dir: &Path, deep: u32) {
@@ -47,10 +51,13 @@ impl Library {
     }
     fn add(&mut self, stem: &str, kind: &str, place: Place) {
         let name = stem.rsplit(['/', '\\']).next().unwrap_or(stem).to_string();
-        let to = if matches!(kind, "bin" | "rom" | "zip") && PARTS.contains(&part(&name).as_str()) { &mut self.parts } else if GAMES.contains(&kind) || kind == "zip" { &mut self.games } else { return };
-        to.push(Entry { name, place });
+        let kind = match GAMES.iter().position(|&g| g == kind) {
+            Some(k) => k as u8,
+            None if kind == "zip" => { let (Place::File(p) | Place::Packed { archive: p, .. }) = &place; guess(&format!("{}/{stem}", p.display())) }
+            None => return,
+        };
+        self.games.push(Entry { name, kind, place });
     }
-    pub fn part(&self, name: &str) -> Option<Vec<u8>> { let name = part(name); self.parts.iter().filter(|p| part(&p.name) == name).find_map(|p| p.place.read().ok()) }
 }
 
 impl Place {
@@ -167,7 +174,7 @@ impl Codes {
         None
     }
 }
-fn inflate(d: &[u8], size: usize) -> Option<Vec<u8>> {
+pub fn inflate(d: &[u8], size: usize) -> Option<Vec<u8>> {
     let (mut b, mut out) = (Bits { d, at: 0, have: 0, n: 0 }, Vec::with_capacity(size));
     loop {
         b.fill();
@@ -231,14 +238,13 @@ fn archives_in_archives() {
         o.extend([&t[..], b"PK\x05\x06", &[0; 6], &[1, 0], &(t.len() as u32).to_le_bytes(), &at, &[0; 2]].concat());
         o
     };
-    let dir = std::env::temp_dir().join(format!("snes-recomp-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("gb-recomp-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("tout.zip"), zip("Jeux/Zelda (France).zip", &zip("autre.sfc", b"rom"))).unwrap();
-    std::fs::write(dir.join("dsp1b.rom"), b"puce").unwrap();
+    std::fs::write(dir.join("tout gba.zip"), zip("Jeux/Zelda (France).zip", &zip("autre.gba", b"rom"))).unwrap();
+    std::fs::write(dir.join("Zelda (France).gb"), b"autre").unwrap();
     let l = Library::scan(&dir);
-    std::fs::remove_file(dir.join("dsp1b.rom")).unwrap();
-    let game = l.games[0].place.read();
+    let game = l.games[1].place.read();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!((l.games.len(), l.games[0].name.as_str(), game), (1, "Zelda (France)", Ok(b"rom".to_vec())));
-    assert_eq!(l.parts.len(), 1);
+    assert_eq!(l.games.iter().map(|g| g.id()).collect::<Vec<_>>(), ["Zelda (France).gb", "Zelda (France).gba"]);
+    assert_eq!(game, Ok(b"rom".to_vec()));
 }

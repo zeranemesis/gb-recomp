@@ -23,10 +23,15 @@ jobs:
           mkdir -p shots; cargo build -q --release; stat -c '%s octets' target/release/gb-recomp.exe
           e=0
           for r in ../roms/gb/cgb-acid2/*.gbc ../roms/gb/dmg-acid2/*.gb ../roms/gba/ppu/*.gba; do
-            echo "== $r"; target/release/gb-recomp.exe "$r" 600 "shots/$(basename "$r").bmp" || e=1
+            echo "== $r"; target/release/gb-recomp.exe --bench "$r" 600 "shots/$(basename "$r").bmp" || e=1
           done
           cp ../roms/gb/*acid2/*.png shots/
           exit $e
+      - name: Fenêtre
+        if: always()
+        run: |
+          mkdir -p ../free; cp ../roms/gb/cgb-acid2/*.gbc ../roms/gb/dmg-acid2/*.gb ../roms/gba/ppu/*.gba ../free/
+          powershell -NoProfile -ExecutionPolicy Bypass -File .github/window.ps1 "$(cygpath -w "$PWD/target/release/gb-recomp.exe")" "$(cygpath -w "$PWD/../free")" "$(cygpath -w "$PWD/shots/fenetre")"
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }

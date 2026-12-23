@@ -3,9 +3,10 @@
 use crate::gpu::wide;
 use std::sync::{mpsc, OnceLock};
 
-pub const NAMES: [&str; 3] = ["PIXELS NETS", "LISSE (XBR)", "TELE CATHODIQUE"];
+pub const NAMES: [&str; 4] = ["PIXELS NETS", "LISSE (XBR)", "TELE CATHODIQUE", "ECRAN LCD"];
 const SMOOTH: u8 = 1;
 const TUBE: u8 = 2;
+const GRID: u8 = 3;
 
 /// A picture whose lines may hold more dots than their width: line `y` starts at `y * stride`, `scale` gives its dots
 /// for each column and its rows, `sub` apart.
@@ -41,7 +42,7 @@ pub fn helpers() -> &'static [mpsc::Sender<Job>] {
     }).collect())
 }
 /// Works on several lines at once: `f` gets a part of `out`, with the number of its first piece, `size` long.
-fn share(out: &mut [u32], size: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
+pub fn share(out: &mut [u32], size: usize, f: impl Fn(usize, &mut [u32]) + Sync) {
     let part = (out.len() / size).div_ceil(helpers().len() + 1).max(1);
     let (done, end) = mpsc::channel();
     let mut parts = out.chunks_mut(part * size).enumerate();
@@ -75,7 +76,7 @@ impl Filter {
     pub fn apply(&mut self, kind: u8, s: &Source, to: (usize, usize)) -> (usize, usize, &mut [u32]) {
         let (tw, th) = if to.1 > 1440 { (to.0 * 1440 / to.1, 1440) } else { (to.0.max(1), to.1.max(1)) };
         // Too small for lines to be seen.
-        let kind = if kind == TUBE && th < 2 * s.h { 0 } else { kind };
+        let kind = if kind == TUBE && th < 2 * s.h || kind == GRID && th < 3 * s.h { 0 } else { kind };
         let fine = |y: usize| s.scale[y] != (1, 1);
         let k = if kind == SMOOTH { 4 } else { (0..s.h).map(|y| s.scale[y].0.max(s.scale[y].1)).max().unwrap_or(1) as usize };
         let wide = s.w + 2 * PAD;
@@ -88,7 +89,8 @@ impl Filter {
             self.new.extend([row[row.len() - 1]; PAD]);
         }
         let made = [kind as usize, s.w, s.h, k, tw, th];
-        let all = self.made != made;
+        // shortcut: the grid is laid over whole pictures, to be laid line by line if it ever costs too much.
+        let all = self.made != made || kind == GRID;
         self.made = made;
         self.changed.clear();
         for y in 0..s.h { let near = y * wide..(y + 2 * PAD + 1) * wide; self.changed.push(all || fine(y) || self.scale[y] != s.scale[y] || self.from[near.clone()] != self.new[near]); }
@@ -108,6 +110,7 @@ impl Filter {
                 }
             });
             fit(&self.big, (s.w * k, s.h * k), s.h, changed, kind == TUBE, (tw, th), &mut self.out);
+            if kind == GRID { grid(&mut self.out, (tw, th), (s.w, s.h)); }
         }
         (tw, th, &mut self.out)
     }
@@ -151,6 +154,16 @@ fn fit(from: &[u32], (w, h): (usize, usize), lines: usize, changed: &[bool], tub
                 darken(&rows[a], 256 - (off.min(256) * off.min(256) >> 8) * 150 / 256, to);
             } else if k == 0 { to.copy_from_slice(&rows[a]); } else { between(&rows[a], &rows[b], k, to); }
         }
+    });
+}
+/// Thin dark lines between the dots, as on a screen of liquid crystals.
+fn grid(out: &mut [u32], (tw, th): (usize, usize), (w, h): (usize, usize)) {
+    // The last column and the last row of each dot.
+    let last = |t: usize, n: usize, size: usize| (t + 1) * size / n != t * size / n;
+    let columns: Vec<u32> = (0..tw).map(|x| if last(x, tw, w) { 176 } else { 256 }).collect();
+    share(out, tw, |first, part| for (k, row) in part.chunks_exact_mut(tw).enumerate() {
+        let dim = if last(first + k, th, h) { 176 } else { 256 };
+        for (o, &c) in row.iter_mut().zip(&columns) { *o = blend(0, *o, c.min(dim)); }
     });
 }
 wide! { fn sideways(from: &[u32], columns: &[(usize, usize, u32)], to: &mut [u32]) { for (o, &(a, b, k)) in to.iter_mut().zip(columns) { *o = if k == 0 { from[a] } else { blend(from[a], from[b], k) }; } } }
@@ -233,7 +246,7 @@ fn filters_keep_the_picture() {
     for y in 0..h { for x in 0..y { dots[y * w * 16 + x] = 0xF8F8F8; } }
     let mut scale = vec![(1, 1); h];
     for round in 0..2 {
-        for (kind, high) in [(0, 720), (SMOOTH, 720), (SMOOTH, 1080), (TUBE, 1080), (TUBE, 300), (0, 1600)] {
+        for (kind, high) in [(0, 720), (SMOOTH, 720), (SMOOTH, 1080), (TUBE, 1080), (TUBE, 300), (GRID, 1080), (0, 1600)] {
             let mut f = Filter::default();
             let s = Source { dots: &dots, stride: w * 16, sub: w * 4, left: 0, w, h, scale: &scale };
             let (tw, th, out) = f.apply(kind, &s, (high * 4 / 3, high));

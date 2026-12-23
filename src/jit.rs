@@ -215,11 +215,6 @@ impl Jit {
     }
     /// Forgets one block: it came from a place that may read otherwise next time.
     pub fn drop_key(&mut self, key: u32) { if let Some(&s) = self.map.get(&key) { self.slots[s as usize] = self.exit; self.look[rank(key)] = [u64::MAX, 0]; } }
-    /// The memory map moved: blocks of the keys chosen are looked up again.
-    pub fn forget(&mut self, which: impl Fn(u32) -> bool) {
-        for (&k, &s) in &self.map { if which(k) { self.slots[s as usize] = self.exit; self.old.remove(&k); } }
-        self.look.fill([u64::MAX, 0]);
-    }
 }
 impl Drop for Jit { fn drop(&mut self) { unsafe { give_back(self.code, CODE); } } }
 

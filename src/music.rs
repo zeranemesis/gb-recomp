@@ -117,7 +117,7 @@ impl Gba {
     pub fn music(&mut self, n: u32) {
         let (p, t) = (self.cpu.r[0], self.cpu.r[1]);
         // A value of the score, kept in the track, and what it changes.
-        let mut take = |m: &mut Gba, field: u32, less: u32, f: u32| { let v = m.note(t); m.set_b(t + field, v.wrapping_sub(less)); m.flag(t, f); v };
+        let take = |m: &mut Gba, field: u32, less: u32, f: u32| { let v = m.note(t); m.set_b(t + field, v.wrapping_sub(less)); m.flag(t, f); v };
         match n {
             1 => self.jump(t),
             2 => { let l = self.b(t + LEVEL); if l < 3 { let next = self.w(t + NEXT) + 4; self.write(t + STACK + l * 4, next, 4); self.set_b(t + LEVEL, l + 1); self.jump(t); } else { self.end(t); } }

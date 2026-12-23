@@ -1,6 +1,6 @@
 //! The few x86-64 instructions the recompilers need.
 pub const RAX: u8 = 0; pub const RCX: u8 = 1; pub const RDX: u8 = 2; pub const RBX: u8 = 3; pub const RSP: u8 = 4; pub const RBP: u8 = 5; pub const RSI: u8 = 6; pub const RDI: u8 = 7;
-pub const R8: u8 = 8; pub const R9: u8 = 9; pub const R10: u8 = 10; pub const R12: u8 = 12; pub const R13: u8 = 13; pub const R14: u8 = 14; pub const R15: u8 = 15;
+pub const R8: u8 = 8; pub const R9: u8 = 9; pub const R12: u8 = 12; pub const R13: u8 = 13; pub const R14: u8 = 14; pub const R15: u8 = 15;
 
 /// Register, `[base + disp]`, or `[base + index << scale + disp]`.
 #[derive(Clone, Copy)]
@@ -59,7 +59,6 @@ impl Asm {
     fn imm(&mut self, w: u8, v: u32) { match w { 1 => self.b(v as u8), 2 => self.buf.extend((v as u16).to_le_bytes()), _ => self.d(v) } }
     pub fn lea(&mut self, w: u8, to: u8, from: Rm) { self.op(w, &[0x8D], to, from, false); }
     pub fn alu(&mut self, op: u8, w: u8, to: u8, from: Rm) { self.op(w, &[op << 3 | 2 | (w > 1) as u8], to, from, w == 1); }
-    pub fn alum(&mut self, op: u8, w: u8, to: Rm, from: u8) { self.op(w, &[op << 3 | (w > 1) as u8], from, to, w == 1); }
     pub fn alui(&mut self, op: u8, w: u8, to: Rm, v: u32) {
         if w == 1 { self.op(1, &[0x80], op, to, matches!(to, R(4..))); self.b(v as u8); }
         else if v as i32 >= -128 && (v as i32) < 128 { self.op(w, &[0x83], op, to, false); self.b(v as u8); }
@@ -74,7 +73,6 @@ impl Asm {
     pub fn un(&mut self, op: u8, w: u8, to: Rm) { self.op(w, &[0xF6 | (w > 1) as u8], op, to, w == 1); }
     pub fn imul(&mut self, w: u8, to: u8, from: Rm) { self.op(w, &[0x0F, 0xAF], to, from, false); }
     /// Sets bit `n` of a register; the carry tells what it was.
-    pub fn bts(&mut self, to: u8, n: u8) { self.op(4, &[0x0F, 0xAB], n, R(to), false); }
     pub fn set(&mut self, cc: u8, to: Rm) { self.op(1, &[0x0F, 0x90 | cc], 0, to, true); }
     /// Moves if the condition holds.
     pub fn cmov(&mut self, cc: u8, w: u8, to: u8, from: Rm) { self.op(w, &[0x0F, 0x40 | cc], to, from, false); }
