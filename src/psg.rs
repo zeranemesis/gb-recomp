@@ -80,7 +80,8 @@ impl Psg {
     /// Goes on to clock `to`; `out` gets each sample, from 0 to 480 times `SAMPLE`, left then right.
     pub fn run(&mut self, to: u64, mut out: impl FnMut([u32; 2])) {
         while self.at < to {
-            let n = ((SAMPLE - self.into) as u64).min(to - self.at) as u32;
+            // Turned on again, the beat no longer falls between two samples.
+            let n = ((SAMPLE - self.into).min(self.until) as u64).min(to - self.at) as u32;
             if self.on != 0 {
                 let pan = self.regs[0x15];
                 let mut side = [0; 2];
@@ -201,6 +202,15 @@ impl Psg {
 pub struct Level([f32; 2]);
 impl Level { pub fn take(&mut self, k: usize, v: f32) -> i16 { self.0[k] += (v - self.0[k]) * 0.0009; (v - self.0[k]).clamp(-32768.0, 32767.0) as i16 } }
 
+#[test]
+fn a_note_still_ends_after_power_came_back() {
+    let mut p = Psg::new(false);
+    p.run(10, |_| ());
+    for (r, v) in [(0x16, 0), (0x16, 0x80), (6, 0x3F), (7, 0xF0), (9, 0xC0)] { p.write(r, v); }
+    assert_eq!(p.read(0x16) & 2, 2);
+    p.run(20_000, |_| ());
+    assert_eq!(p.read(0x16) & 2, 0);
+}
 #[test]
 fn a_square_has_its_pitch() {
     let mut p = Psg::new(false);
