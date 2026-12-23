@@ -1,6 +1,6 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
-use crate::{art::Art, console::{Console, Look, Rewind}, filter::{Filter, Source}, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
-use std::{sync::mpsc::{channel, Receiver}, ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::null, time::{Duration, Instant}};
+use crate::{art::Art, console::{Console, Look, Rewind}, filter::{Filter, Source}, disk, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
+use std::{sync::mpsc::{channel, Receiver}, ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::{null, null_mut}, os::windows::ffi::OsStrExt as _, time::{Duration, Instant}};
 
 const RATE: u32 = 48000;
 /// Most samples in a picture: `psg::ROOM` of them at the rate of the sound card.
@@ -60,6 +60,7 @@ extern "system" {
 extern "system" {
     fn LoadLibraryA(name: *const u8) -> Ptr;
     fn GetProcAddress(m: Ptr, name: *const u8) -> Ptr;
+    fn GetDiskFreeSpaceExW(dir: *const u16, mine: *mut u64, all: *mut u64, free: *mut u64) -> i32;
 }
 #[repr(C)]
 struct Monitor { size: u32, full: [i32; 4], work: [i32; 4], flags: u32 }
@@ -212,6 +213,13 @@ impl Battery {
     }
 }
 
+/// What is left on the disk of a folder.
+fn room_left(dir: &Path) -> u64 {
+    let name: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut n = 0;
+    unsafe { if GetDiskFreeSpaceExW(name.as_ptr(), &mut n, null_mut(), null_mut()) == 0 { return 0; } }
+    n
+}
 fn save_path(id: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{id}.{kind}")) }
 fn state_path(id: &str, slot: usize) -> PathBuf { save_path(id, &format!("{}.etat", slot + 1)) }
 /// The place of the last state saved.
@@ -579,7 +587,9 @@ pub fn launcher(dir: Option<&Path>) {
     let games = |dir: &Path| if dir.as_os_str().is_empty() { vec![] } else { Library::scan(dir).games.into_iter().map(|entry| Game { entry, state: false }).collect::<Vec<_>>() };
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
-    l.mods = config_path().with_file_name("mods");
+    l.home = config_path().parent().unwrap_or(Path::new("")).into();
+    let tidy = |home: &Path, most: u64| { let home = home.to_owned(); std::thread::spawn(move || disk::tidy(&home, most)); };
+    tidy(&l.home, l.cfg.most());
     // Where the last question to GameBanana is answered: older ones no longer matter.
     let mut web: Option<Receiver<Result<mods::Page, String>>> = None;
     unsafe {
@@ -595,10 +605,11 @@ pub fn launcher(dir: Option<&Path>) {
                 Order::Nothing => {}
                 Order::Quit => break,
                 Order::Ask(e, ask) => {
-                    let ((to, from), dir) = (channel(), l.mods.clone());
+                    let ((to, from), dir) = (channel(), l.home.join("mods"));
                     std::thread::spawn(move || { let _ = to.send(mods::answer(&e, &dir, ask, &net::mods)); });
                     web = Some(from);
                 }
+                Order::Tidy(most) => { write_config(&l.cfg); tidy(&l.home, most); }
                 Order::Rescan => { l.games = games(&l.cfg.dir); l.filter(); l.status.clear(); write_config(&l.cfg); }
                 Order::Play(e, resume) => {
                     preview = None;
@@ -612,7 +623,9 @@ pub fn launcher(dir: Option<&Path>) {
                 }
             }
             if let Some(Ok(r)) = web.as_ref().map(|w| w.try_recv()) { web = None; l.found(r); }
-            if l.still % 30 == 0 { if let Some(g) = l.selected_mut() { g.state = latest(&g.entry.id()).is_some(); } }
+            if l.still % 30 == 0 {
+                l.free = room_left(&l.home);
+                if let Some(g) = l.selected_mut() { g.state = latest(&g.entry.id()).is_some(); } }
             // Half a second on the same game starts its preview.
             let chosen = l.selected().map(|g| &g.entry);
             if preview.as_ref().map(|p| &p.0) != chosen { preview = None; }

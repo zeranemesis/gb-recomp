@@ -4,8 +4,9 @@ use std::{collections::{HashMap, HashSet}, fs, path::{Path, PathBuf}, sync::{mps
 
 /// Covers of the libretro project, named like the games.
 const SHELF: [&str; 3] = ["Nintendo_-_Game_Boy", "Nintendo_-_Game_Boy_Color", "Nintendo_-_Game_Boy_Advance"];
-/// Dots of the longest side.
+/// Dots of the longest side: covers, then pictures of the mods, which are not kept.
 const MOST: usize = 224;
+const LARGE: usize = 540;
 
 /// "Zelda II (USA) (Rev 1)": what games are compared by, then what is between brackets.
 fn title(name: &str) -> String { name[..name.find(" (").or(name.find(" [")).unwrap_or(name.len())].chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
@@ -55,7 +56,7 @@ fn shelf(dir: &Path, kind: usize) -> HashMap<String, Vec<String>> {
 }
 /// `key`: `number of the console/name of the game`, `Badge/number` or `Images/number` at RetroAchievements, or `/path` at GameBanana.
 fn fetch(dir: &Path, shelves: &[Shelf; 3], key: &str) -> Option<(usize, Vec<u32>)> {
-    if key.starts_with('/') { return Some(shrink(image::read(&ask("images.gamebanana.com", key, None)?)?, MOST)); }
+    if key.starts_with('/') { return Some(shrink(image::read(&ask("images.gamebanana.com", key, None)?)?, LARGE)); }
     let (kind, game) = key.split_once('/')?;
     if matches!(kind, "Badge" | "Images") {
         // Given by the server, and made a name of file here.

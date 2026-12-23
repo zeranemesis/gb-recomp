@@ -34,6 +34,12 @@ Seul dossier écrit : `%APPDATA%\gb-recomp` (réglages, sauvegardes, états, mod
 Celles du projet libretro, sur GitHub : pour chaque jeu affiché, le lanceur y demande l'image de son nom, puis la garde en petit
 (environ 100 Ko). Sans image, il dessine la cartouche. Le réglage « JAQUETTES (INTERNET) » arrête ces demandes.
 
+## Espace disque
+
+Réglages du lanceur, « ESPACE DISQUE » : place prise par les images, les mods, les états et les sauvegardes. Les images s'effacent
+d'un coup et ne dépassent pas une limite (250 Mo au départ, les plus anciennes partent d'abord) ; les mods et les états se
+suppriment un par un, après confirmation et sans corbeille. Le programme n'efface jamais la sauvegarde d'un jeu.
+
 ## RetroAchievements
 
 Réglages, RETROACHIEVEMENTS : nom et mot de passe du compte. Le mot de passe est envoyé une fois au site, jamais écrit ;
@@ -50,6 +56,7 @@ Le site ne connaît pas ce programme : il peut refuser les succès tant qu'il ne
 | `jit.rs`, `asm.rs` | code natif en mémoire et liens entre blocs ; assembleur x64 |
 | `gpu.rs`, `psg.rs`, `music.rs`, `bios.rs` | image, son, mélangeur de musique et fonctions du BIOS |
 | `console.rs`, `filter.rs`, `ui.rs`, `win.rs`, `zip.rs` | états, filtres, menus, fenêtre, archives |
+| `disk.rs` | place prise sur le disque, suppressions |
 | `art.rs`, `image.rs` | jaquettes, badges des succès et images des mods |
 | `mods.rs` | patchs, et recherche sur GameBanana |
 | `ra.rs`, `net.rs` | règles des succès ; échanges avec les sites |

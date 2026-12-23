@@ -1,6 +1,6 @@
 //! Launcher, pause menu, saved states, achievements and settings.
 //! Nothing here depends on Windows, so that every screen can be drawn and tested anywhere.
-use crate::{filter::{blend, share, Source, NAMES}, mods::{self, Ask, Page as Mods, Pick}, ra::Book, zip::{Entry, KINDS}};
+use crate::{disk::{self, weight, Room, LIMITS}, filter::{blend, share, Source, NAMES}, mods::{self, Ask, Page as Mods, Pick}, ra::Book, zip::{Entry, KINDS}};
 use std::{collections::HashMap, path::{Path, PathBuf}};
 
 pub const W: usize = 640;
@@ -19,6 +19,7 @@ const EDGE: u32 = 0x3A4056;
 const PALE: u32 = 0xC8CCDC;
 const GREY: u32 = 0x868CA0;
 const GOLD: u32 = 0xF2C14E;
+const RED: u32 = 0xB83232;
 /// A colour for each console.
 const CONSOLE: [u32; 3] = [0x9BBC0F, 0xE0488C, 0x7C78E8];
 /// One for each place of a saved state.
@@ -159,6 +160,8 @@ pub struct Config {
     pub tint: bool, pub soft: bool,
     /// Covers of the games, from the Internet.
     pub covers: bool,
+    /// Number in `disk::LIMITS`: what the pictures may take.
+    pub room: u8,
     /// 0 to 10.
     pub volume: u8,
     /// 0 for the usual one.
@@ -171,7 +174,7 @@ pub struct Config {
 }
 impl Default for Config {
     fn default() -> Config {
-        Config { dir: PathBuf::new(), full: false, filter: 0, hd: 2, shades: 0, ahead: 0, fast: 1, tint: false, soft: true, covers: true, volume: 10, keys: [0; 10], favorites: vec![], recents: vec![],
+        Config { dir: PathBuf::new(), full: false, filter: 0, hd: 2, shades: 0, ahead: 0, fast: 1, tint: false, soft: true, covers: true, room: 1, volume: 10, keys: [0; 10], favorites: vec![], recents: vec![],
             user: String::new(), token: String::new(), waiting: vec![], ask: None, said: String::new() }
     }
 }
@@ -191,6 +194,7 @@ impl Config {
                 "couleurs" => c.tint = v == "1",
                 "adouci" => c.soft = v == "1",
                 "jaquettes" => c.covers = v == "1",
+                "place" => c.room = below(LIMITS.len(), 1),
                 "volume" => c.volume = below(11, 10),
                 "touches" => { let list: Vec<u16> = v.split(' ').filter_map(|k| k.parse().ok()).collect(); if let Ok(list) = list.try_into() { c.keys = list; } }
                 "favori" => c.favorites.push(v.into()),
@@ -205,8 +209,10 @@ impl Config {
         }
         c
     }
+    /// Most that the pictures may take, in bytes.
+    pub fn most(&self) -> u64 { LIMITS[self.room as usize].1 * 1_000_000 }
     pub fn write(&self) -> String {
-        let mut t = format!("dossier={}\nplein_ecran={}\nfiltre={}\nrotations={}\npalette={}\navance={}\nrapide={}\ncouleurs={}\nadouci={}\njaquettes={}\nvolume={}\ntouches={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.filter, self.hd, self.shades, self.ahead, self.fast, self.tint as u8, self.soft as u8, self.covers as u8, self.volume, self.keys.map(|k| k.to_string()).join(" "), self.user, self.token);
+        let mut t = format!("dossier={}\nplein_ecran={}\nfiltre={}\nrotations={}\npalette={}\navance={}\nrapide={}\ncouleurs={}\nadouci={}\njaquettes={}\nplace={}\nvolume={}\ntouches={}\ncompte={}\njeton={}\n", self.dir.display(), self.full as u8, self.filter, self.hd, self.shades, self.ahead, self.fast, self.tint as u8, self.soft as u8, self.covers as u8, self.room, self.volume, self.keys.map(|k| k.to_string()).join(" "), self.user, self.token);
         for f in &self.favorites { t += &format!("favori={f}\n"); }
         for r in &self.recents { t += &format!("recent={r}\n"); }
         for w in &self.waiting { t += &format!("attente={} {} {} {}\n", w.user, w.id, w.hash, w.when); }
@@ -224,14 +230,15 @@ fn turn(at: u8, n: usize, back: bool) -> u8 { ((at as usize + if back { n - 1 } 
 /// Settings shared by the launcher and the pause menu.
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Settings, Keys, Account, Help }
-struct Settings { page: Page, at: usize, waiting: bool, user: String, pass: String }
+/// `lines`: one more in the launcher, for the disk.
+struct Settings { page: Page, at: usize, lines: usize, waiting: bool, user: String, pass: String }
 const SETTINGS: usize = 14;
 /// The other keys, on the keyboard and on the pad.
 const HELP: [(&str, &str); 9] = [("MENU", "ECHAP"), ("PLEIN ECRAN", "F11"), ("SAUVER L'ETAT", "F5"), ("CHARGER L'ETAT", "F7"), ("AVANCE RAPIDE", "TENIR TAB"),
     ("REVENIR EN ARRIERE", "TENIR RETOUR"), ("MANETTE: MENU", "SELECT+START"), ("MANETTE: RAPIDE", "GACHETTE DROITE"), ("MANETTE: REVENIR", "GACHETTE GAUCHE")];
 
 impl Settings {
-    fn new() -> Settings { Settings { page: Page::Settings, at: 0, waiting: false, user: String::new(), pass: String::new() } }
+    fn new() -> Settings { Settings { page: Page::Settings, at: 0, lines: SETTINGS, waiting: false, user: String::new(), pass: String::new() } }
     /// True once left.
     fn update(&mut self, i: &Input, c: &mut Config) -> bool {
         match self.page {
@@ -245,7 +252,7 @@ impl Settings {
                 self.at = step(self.at, 11, i);
             }
             Page::Account => {
-                if i.back { *self = Settings { at: 12, ..Settings::new() }; return false; }
+                if i.back { *self = Settings { at: 12, lines: self.lines, ..Settings::new() }; return false; }
                 if !c.token.is_empty() { if i.ok { c.token.clear(); c.said.clear(); } return false; }
                 let field = match self.at { 0 => Some(&mut self.user), 1 => Some(&mut self.pass), _ => None };
                 if let Some(f) = field { if i.erase { f.pop(); } if f.chars().count() < 64 { *f += &i.text; } }
@@ -276,11 +283,12 @@ impl Settings {
                         10 => { let d = Config::default(); (c.volume, c.filter, c.hd, c.tint, c.shades, c.soft, c.ahead, c.fast) = (d.volume, d.filter, d.hd, d.tint, d.shades, d.soft, d.ahead, d.fast); }
                         _ if !i.ok => {}
                         11 => { self.page = Page::Keys; self.at = 0; return false; }
-                        12 => { *self = Settings { page: Page::Account, user: c.user.clone(), ..Settings::new() }; return false; }
-                        _ => { self.page = Page::Help; return false; }
+                        12 => { *self = Settings { page: Page::Account, user: c.user.clone(), lines: self.lines, ..Settings::new() }; return false; }
+                        13 => { self.page = Page::Help; return false; }
+                        _ => {}
                     }
                 }
-                self.at = step(self.at, SETTINGS, i);
+                self.at = step(self.at, self.lines, i);
             }
         }
         false
@@ -292,7 +300,7 @@ impl Settings {
                 let (x, y) = menu(s, "REGLAGES", &[line("PLEIN ECRAN", ""), line("VOLUME", ""),
                 line("FILTRE", NAMES[c.filter as usize]), line("ROTATIONS HD (GBA)", HD[c.hd as usize].0), line("COULEURS DE LA CONSOLE", ""),
                 line("PALETTE (GB)", ""), line("SON ADOUCI (GBA)", ""), line("REPONSE", AHEAD[c.ahead as usize]),
-                line("AVANCE RAPIDE", &format!("X{}", FAST[c.fast as usize])), line("JAQUETTES (INTERNET)", ""), line("REGLAGES D'ORIGINE", ""), line("TOUCHES", "..."), line("RETROACHIEVEMENTS", if c.token.is_empty() { "NON CONNECTE" } else { &c.user }), line("AUTRES COMMANDES", "...")], self.at, tick);
+                line("AVANCE RAPIDE", &format!("X{}", FAST[c.fast as usize])), line("JAQUETTES (INTERNET)", ""), line("REGLAGES D'ORIGINE", ""), line("TOUCHES", "..."), line("RETROACHIEVEMENTS", if c.token.is_empty() { "NON CONNECTE" } else { &c.user }), line("AUTRES COMMANDES", "..."), line("ESPACE DISQUE", "...")][..self.lines], self.at, tick);
                 for (k, on) in [(0, c.full), (4, c.tint), (6, c.soft), (9, c.covers)] {
                     let y = y + k * 16 - 1;
                     round(s, x - 22, y, 22, 10, 5, if on { 0x4FB860 } else { GREY });
@@ -671,10 +679,15 @@ pub struct Game {
 #[derive(Clone, Copy)]
 enum Action { Play, Resume, Star, Mods }
 
-enum View { List, Actions(usize), Settings(Settings), /** An empty page: the answer is awaited. */ Mods { page: Mods, at: usize, /** The one of the mod whose files are shown. */ picture: String }, Folder { path: PathBuf, list: Vec<String>, at: usize } }
+enum View { List, Actions(usize), Settings(Settings), /** An empty page: the answer is awaited. */ Mods { page: Mods, at: usize, /** The one of the mod asked for. */ picture: String, /** Where it was opened from. */ back: Option<Box<View>> }, Disk { at: usize, room: Room }, Folder { path: PathBuf, list: Vec<String>, at: usize } }
+/// Mods to choose from are shown side by side; anything else is a list beside what it is about.
+fn grid(p: &Mods) -> bool { p.list.first().is_some_and(|i| matches!(i.pick, Pick::Ask(Ask::Files(..)))) }
+/// A text on lines of 39 letters: how many fit on the screen, and all of them.
+const READ: usize = 21;
+fn told(t: &str) -> Vec<String> { t.lines().flat_map(|l| if l.trim().is_empty() { vec![String::new()] } else { wrapped(l, 39) }).collect() }
 /// `Play`: from its saved state or not.
 #[derive(PartialEq, Debug)]
-pub enum Order { Nothing, Play(Entry, bool), Ask(Entry, Ask), Rescan, Quit }
+pub enum Order { Nothing, Play(Entry, bool), Ask(Entry, Ask), Rescan, /** Pictures are to take less than this. */ Tidy(u64), Quit }
 
 const TABS: [(&str, u32); 6] = [("TOUS", PALE), ("GB", CONSOLE[0]), ("GBC", CONSOLE[1]), ("GBA", CONSOLE[2]), ("FAVORIS", GOLD), ("RECENTS", 0x35B8C8)];
 /// Covers side by side, then pictures of mods.
@@ -753,8 +766,10 @@ fn framed(s: &mut Screen, [x, y, w, h]: [i32; 4], (pw, d): &(usize, Vec<u32>), e
 
 pub struct Launcher {
     pub cfg: Config, pub games: Vec<Game>,
-    /// Folder of the mods.
-    pub mods: PathBuf,
+    /// Folder of all that is kept, and what is left on its disk.
+    pub home: PathBuf, pub free: u64,
+    /// Asked once already whether to delete; first line of the text shown.
+    sure: bool, read: usize,
     /// Games of the current tab that match the search.
     shown: Vec<usize>, at: usize, tab: usize, search: String,
     view: View, pub status: String, pub tick: u32,
@@ -788,7 +803,7 @@ fn folders(p: &Path) -> Vec<String> {
 
 impl Launcher {
     pub fn new(cfg: Config, games: Vec<Game>) -> Launcher {
-        let mut l = Launcher { cfg, games, mods: PathBuf::new(), shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, open: 0, slide: 0.0, turn: 0.0, mood: mood(None, 0) };
+        let mut l = Launcher { cfg, games, home: PathBuf::new(), free: 0, sure: false, read: 0, shown: vec![], at: 0, tab: 0, search: String::new(), view: View::List, status: String::new(), tick: 0, still: 0, open: 0, slide: 0.0, turn: 0.0, mood: mood(None, 0) };
         l.filter();
         if l.games.is_empty() { l.browse(); }
         l
@@ -822,8 +837,28 @@ impl Launcher {
     pub fn found(&mut self, r: Result<Mods, String>) {
         let View::Mods { page, at, .. } = &mut self.view else { return };
         if !page.list.is_empty() { return; }
-        (self.turn, self.open) = (0.0, 0);
-        match r { Ok(p) => (*page, *at) = (p, 0), Err(why) => { self.status = why; self.view = View::List; } }
+        (self.turn, self.open, self.read, self.still) = (0.0, 0, 0, 0);
+        match r { Ok(p) => (*page, *at) = (p, 0), Err(why) => { self.leave(); self.status = why; } }
+    }
+    /// Goes to a page of mods, or of states: back to this one with Escape.
+    fn enter(&mut self, page: Mods, picture: String) {
+        let back = std::mem::replace(&mut self.view, View::List);
+        self.view = View::Mods { page, at: 0, picture, back: (!matches!(back, View::List)).then(|| Box::new(back)) };
+        (self.turn, self.open, self.read, self.still, self.sure) = (0.0, 0, 0, 0, false);
+    }
+    fn leave(&mut self) {
+        (self.read, self.sure) = (0, false);
+        if let View::Mods { back: Some(b), .. } = std::mem::replace(&mut self.view, View::List) { self.view = *b; }
+        let entry = self.selected().map(|g| g.entry.clone());
+        match &mut self.view {
+            View::Disk { room, .. } => *room = disk::room(&self.home),
+            View::Mods { page, at, .. } => {
+                // Mods may have come or gone since.
+                if let (true, Some(e)) = (page.list.iter().any(|i| i.pick == Pick::Ask(Ask::Mods)), entry) { *page = mods::local(&e, &self.home.join("mods")); *at = (*at).min(page.list.len() - 1); }
+                self.turn = first(*at, page.list.len(), MODS) as f32;
+            }
+            _ => {}
+        }
     }
     fn played(&mut self, id: String) {
         self.cfg.recents.retain(|n| *n != id);
@@ -832,7 +867,10 @@ impl Launcher {
     }
     /// Pictures to look for, those on the screen and just below, once the player stops there.
     pub fn wanted(&self) -> Vec<String> {
-        if let View::Mods { page, at, .. } = &self.view { return page.list.iter().skip(first(*at, page.list.len(), MODS) * MODS).take(4 * MODS).map(|i| i.picture.clone()).filter(|p| !p.is_empty()).collect(); }
+        if let View::Mods { page, at, .. } = &self.view {
+            let (from, n) = if grid(page) { (first(*at, page.list.len(), MODS) * MODS, 4 * MODS) } else { (*at, (self.still > 4) as usize) };
+            return page.list.iter().skip(from).take(n).map(|i| i.about.picture.clone()).filter(|p| p.starts_with('/') || self.cfg.covers && !p.is_empty()).collect();
+        }
         if !self.cfg.covers || self.still < 8 { return vec![]; }
         self.shown.iter().skip(first(self.at, self.shown.len(), COLUMNS) * COLUMNS).take(4 * COLUMNS).map(|&g| self.cover(&self.games[g])).collect()
     }
@@ -848,6 +886,7 @@ impl Launcher {
             View::Settings(p) => {
                 // The launcher adds the folder below the shared settings.
                 if p.page == Page::Settings && i.menu { self.browse(); return Order::Nothing; }
+                if p.page == Page::Settings && p.at == SETTINGS && i.ok { self.view = View::Disk { at: 0, room: disk::room(&self.home) }; (self.open, self.sure) = (0, false); return Order::Nothing; }
                 if p.update(i, &mut self.cfg) { self.view = View::List; }
             }
             View::Folder { path, list, at } => {
@@ -865,22 +904,54 @@ impl Launcher {
                     *at = 0;
                 }
             }
-            View::Mods { page, at, picture } => {
-                if i.back { self.view = View::List; return Order::Nothing; }
+            View::Mods { page, at, picture, .. } => {
+                if i.back { self.leave(); return Order::Nothing; }
                 let n = page.list.len();
-                if i.ok && n > 0 {
-                    let pick = page.list[*at].pick.clone();
-                    let picture = match page.list[*at].picture.as_str() { "" => picture.clone(), p => p.into() };
-                    let Some(mut entry) = self.selected().map(|g| g.entry.clone()) else { self.view = View::List; return Order::Nothing };
-                    match pick {
-                        Pick::Play(patch) => { self.view = View::List; self.played(entry.id()); entry.patch = Some(patch); return Order::Play(entry, false); }
-                        Pick::Ask(ask) => { self.view = View::Mods { page: Mods { title: "GAMEBANANA".into(), list: vec![] }, at: 0, picture }; return Order::Ask(entry, ask); }
+                let Some(item) = page.list.get(*at) else { return Order::Nothing };
+                if i.ok {
+                    self.status.clear();
+                    let picture = if item.about.picture.is_empty() { picture.clone() } else { item.about.picture.clone() };
+                    let entry = self.shown.get(self.at).map(|&k| self.games[k].entry.clone());
+                    match (item.pick.clone(), entry) {
+                        (Pick::Delete(_), _) if !self.sure => self.sure = true,
+                        (Pick::Delete(list), _) => {
+                            (self.sure, self.read, self.still) = (false, 0, 0);
+                            match disk::remove(&self.home, &list) { Err(why) => self.status = why, Ok(()) => { page.list.remove(*at); *at = (*at).min(n.saturating_sub(2)); if n == 1 { self.leave(); } } }
+                        }
+                        (Pick::Play(patch), Some(mut e)) => { self.view = View::List; self.played(e.id()); e.patch = Some(patch); return Order::Play(e, false); }
+                        (Pick::Ask(ask), Some(e)) => { self.enter(Mods { title: "GAMEBANANA".into(), list: vec![] }, picture); return Order::Ask(e, ask); }
+                        (Pick::Manage, Some(e)) => { let page = disk::mods(&self.home, Some(&e.id())); if !page.list.is_empty() { self.enter(page, picture); } }
+                        _ => self.leave(),
                     }
+                    return Order::Nothing;
                 }
                 let last = *at;
-                let wide = if page.list.first().is_some_and(|i| !i.picture.is_empty()) { MODS } else { 1 };
-                *at = if i.page_down { (*at + 3 * MODS).min(n.saturating_sub(1)) } else if i.page_up { at.saturating_sub(3 * MODS) } else { walk(*at, n, wide, i) };
-                if *at != last { self.still = 0; }
+                let long = told(&item.about.text).len().saturating_sub(READ);
+                let wide = if grid(page) { MODS } else { 1 };
+                // A long text turns its pages; a short one leaves them to the list.
+                if long > 0 && (i.page_down || i.page_up) { self.read = if i.page_down { (self.read + READ - 3).min(long) } else { self.read.saturating_sub(READ - 3) }; }
+                else { *at = if i.page_down { (*at + 3 * MODS).min(n - 1) } else if i.page_up { at.saturating_sub(3 * MODS) } else { walk(*at, n, wide, i) }; }
+                if *at != last { (self.still, self.read, self.sure) = (0, 0, false); }
+            }
+            View::Disk { at, room } => {
+                if i.back { self.view = View::List; return Order::Tidy(self.cfg.most()); }
+                let last = *at;
+                if *at == 1 && (i.ok || i.left || i.right) { self.cfg.room = turn(self.cfg.room, LIMITS.len(), i.left); }
+                else if i.ok {
+                    self.status.clear();
+                    match *at {
+                        0 if room[0].0 > 0 && !self.sure => self.sure = true,
+                        0 => { self.sure = false; room[0] = (0, 0); return Order::Tidy(0); }
+                        k @ 2..=3 => {
+                            let page = if k == 2 { disk::mods(&self.home, None) } else { disk::states(&self.home) };
+                            if page.list.is_empty() { self.status = "RIEN A SUPPRIMER".into(); } else { self.enter(page, String::new()); }
+                        }
+                        _ => {}
+                    }
+                    return Order::Nothing;
+                }
+                *at = step(*at, 5, i);
+                if *at != last { self.sure = false; }
             }
             View::Actions(k) => {
                 let k = *k;
@@ -895,7 +966,7 @@ impl Launcher {
                             self.played(id);
                             return Order::Play(entry, matches!(action, Action::Resume));
                         }
-                        Action::Mods => self.view = View::Mods { page: mods::local(&entry, &self.mods), at: 0, picture: String::new() },
+                        Action::Mods => { let page = mods::local(&entry, &self.home.join("mods")); self.enter(page, String::new()); }
                         Action::Star => {
                             if self.cfg.favorites.contains(&id) { self.cfg.favorites.retain(|n| *n != id); } else { self.cfg.favorites.push(id); }
                             self.filter();
@@ -906,7 +977,7 @@ impl Launcher {
             View::List => {
                 let (at, tab) = (self.at, self.tab);
                 let last = self.shown.len().saturating_sub(1);
-                if i.menu { self.view = View::Settings(Settings::new()); return Order::Nothing; }
+                if i.menu { self.view = View::Settings(Settings { lines: SETTINGS + 1, ..Settings::new() }); return Order::Nothing; }
                 if i.back { if self.search.is_empty() { return Order::Quit; } self.search.clear(); self.filter(); }
                 if i.erase { self.search.pop(); self.filter(); }
                 if !i.text.is_empty() { self.search += &i.text; self.at = 0; self.filter(); }
@@ -987,8 +1058,10 @@ impl Launcher {
         }
         shade(s, [0, 338 * D, PW as i32, 22 * D], 150);
         let find = format!("CHERCHER: {}{}", fitted(&self.search, 40, None), if self.tick / 20 % 2 == 0 { "_" } else { " " });
-        let help = match self.view { View::Settings(Settings { page: Page::Settings, .. }) => "TAB:CHANGER DE DOSSIER  ECHAP:RETOUR", View::Mods { .. } => "ENTREE:CHOISIR  ECHAP:RETOUR", _ if !self.search.is_empty() => &find, _ => "ENTREE:JOUER  PAGE HAUT/BAS:ONGLETS  TAB:REGLAGES  LETTRES:CHERCHER" };
-        if self.status.is_empty() { text(s, 12, 346, help, if self.search.is_empty() { PALE } else { WHITE }); } else { text(s, 12, 346, &fitted(&self.status, 76, Some(self.tick)), GOLD); }
+        let help = match self.view { View::Settings(Settings { page: Page::Settings, .. }) => "TAB:CHANGER DE DOSSIER  ECHAP:RETOUR", View::Mods { .. } | View::Disk { .. } => "ENTREE:CHOISIR  ECHAP:RETOUR", _ if !self.search.is_empty() => &find, _ => "ENTREE:JOUER  PAGE HAUT/BAS:ONGLETS  TAB:REGLAGES  LETTRES:CHERCHER" };
+        let said = fitted(&self.status, 76, Some(self.tick));
+        let help = if self.status.is_empty() { help } else { &said };
+        if self.status.is_empty() { text(s, 12, 346, help, if self.search.is_empty() { PALE } else { WHITE }); } else { text(s, 12, 346, help, GOLD); }
         if !matches!(self.view, View::List) { shade(s, [0, 31 * D, PW as i32, 307 * D], 130); }
         match &self.view {
             View::List => {}
@@ -1007,7 +1080,7 @@ impl Launcher {
                     text(s, 290, by + 7, l, if on { BLACK } else { WHITE });
                 }
             }
-            View::Mods { page, at, .. } if page.list.first().is_some_and(|i| !i.picture.is_empty()) => {
+            View::Mods { page, at, .. } if grid(page) => {
                 shade(s, [0, 31 * D, PW as i32, 307 * D], 150);
                 let n = page.list.len();
                 let from = self.turn.floor() as usize * MODS;
@@ -1018,7 +1091,7 @@ impl Launcher {
                     let (pw, ph) = { let p = pop(self.open, k.saturating_sub(from)); (((116 * D + 2 * grow) as f32 * p) as i32, ((74 * D + 2 * grow) as f32 * p) as i32) };
                     if ph < 24 { continue; }
                     let place = [x + 58 * D - pw / 2, y + 37 * D - ph / 2, pw, ph];
-                    match picture(&i.picture) { Some(p) => framed(s, place, p, on.then_some(GOLD)), None => { if on { curved(s, [place[0] - 4, place[1] - 4, place[2] + 8, place[3] + 8], 12, GOLD); } curved(s, place, 8, PANEL); } }
+                    match picture(&i.about.picture) { Some(p) => framed(s, place, p, on.then_some(GOLD)), None => { if on { curved(s, [place[0] - 4, place[1] - 4, place[2] + 8, place[3] + 8], 12, GOLD); } curved(s, place, 8, PANEL); } }
                     let name = fitted(&i.name, 14, on.then_some(self.still));
                     let (tx, ty) = (x / D + 58 - name.chars().count() as i32 * 4, y / D + 79);
                     text(s, tx, ty, &name, if on { WHITE } else { PALE });
@@ -1030,13 +1103,66 @@ impl Launcher {
                 text(s, w - 12 - count.len() as i32 * 8, 36, &count, PALE);
                 rect(s, 0, 328, w, 32, BLACK);
                 middle(s, 320, 332, &fitted(&page.list[*at].name, 76, Some(self.still)), WHITE);
-                text(s, 12, 346, help, GREY);
+                text(s, 12, 346, help, if self.status.is_empty() { GREY } else { GOLD });
             }
-            View::Mods { page, at, picture: of } => {
-                let from = at.saturating_sub(6).min(page.list.len().saturating_sub(14));
-                let lines: Vec<_> = if page.list.is_empty() { vec![(format!("UN INSTANT{}", ".".repeat(self.tick as usize / 16 % 4)), String::new())] } else { page.list.iter().enumerate().skip(from).take(14).map(|(k, l)| (fitted(&l.name, 36, (k == *at).then_some(self.tick)), String::new())).collect() };
-                menu(s, &page.title, &lines, at - from, self.tick);
+            View::Mods { page, picture: of, .. } if page.list.is_empty() => {
+                menu(s, &page.title, &[(format!("UN INSTANT{}", ".".repeat(self.tick as usize / 16 % 4)), String::new())], 0, self.tick);
                 if let Some(p) = picture(of).or(cover) { framed(s, [16, 110, 124, 140].map(|v| v * D), p, Some(color)); }
+            }
+            // The list below the picture, and the words beside.
+            View::Mods { page, at, picture: of, .. } => {
+                shade(s, [0, 31 * D, PW as i32, 307 * D], 170);
+                let i = &page.list[*at];
+                let delete = matches!(i.pick, Pick::Delete(_));
+                rect(s, 0, 31, w, 18, BLACK);
+                text(s, 12, 36, &fitted(&page.title, 64, Some(self.tick)), GOLD);
+                let up = ((1.0 - slow(self.still, 10)) * 10.0 * D as f32) as i32;
+                let place = [14 * D, 58 * D + up, 272 * D, 160 * D];
+                // The small one of the gallery until the large one comes.
+                match picture(&i.about.picture).or(picture(of)).or(if delete { None } else { cover }) { Some(p) => framed(s, place, p, Some(color)), None => curved(s, place, 12, PANEL) }
+                let from = at.saturating_sub(2).min(page.list.len().saturating_sub(5));
+                for (n, l) in page.list.iter().enumerate().skip(from).take(5) {
+                    let (y, on) = (228 + (n - from) as i32 * 21, n == *at);
+                    let sure = on && self.sure;
+                    round(s, 14, y, 272, 18, 5, if sure { RED } else if on { color } else { EDGE });
+                    let t = if sure { "SUPPRIMER ? ENTREE POUR OUI".into() } else { fitted(&l.name, 32, on.then_some(self.still)) };
+                    text(s, 22, y + 5, &t, if sure || !on { WHITE } else { BLACK });
+                }
+                panel(s, 298, 56, 334, 276, EDGE);
+                let all = told(&i.about.text);
+                for (k, l) in all.iter().skip(self.read).take(READ).enumerate() { text(s, 307, 66 + k as i32 * 12, l, if self.read + k == 0 { WHITE } else { PALE }); }
+                let long = all.len().saturating_sub(READ);
+                if long > 0 { let h = (252 * READ / all.len()) as i32; round(s, 627, 66, 3, 252, 1, BLACK); round(s, 627, 66 + (252 - h) * self.read as i32 / long as i32, 3, h, 1, color); }
+                rect(s, 0, 338, w, 22, BLACK);
+                let does = match i.pick { Pick::Play(_) => "JOUER", Pick::Ask(Ask::Install(..)) => "TELECHARGER", Pick::Delete(_) => "SUPPRIMER", Pick::Back => "RETOUR", _ => "OUVRIR" };
+                let keys = format!("ENTREE:{does}{}  ECHAP:RETOUR", if long > 0 { "  PAGE HAUT/BAS:LIRE LA SUITE" } else { "" });
+                text(s, 12, 346, if self.status.is_empty() { &keys } else { help }, if self.status.is_empty() { PALE } else { GOLD });
+            }
+            View::Disk { at, room } => {
+                const HUES: [u32; 4] = [0x35B8C8, GOLD, 0xE0488C, 0x4FB860];
+                panel(s, 90, 44, 460, 284, GREY);
+                middle(s, 320, 56, "ESPACE DISQUE", GOLD);
+                let all: u64 = room.iter().map(|r| r.1).sum();
+                text(s, 106, 74, &format!("{} UTILISES", weight(all)), WHITE);
+                let left = format!("{} LIBRES", weight(self.free));
+                text(s, 534 - left.len() as i32 * 8, 74, &left, PALE);
+                round(s, 106, 88, 428, 14, 5, EDGE);
+                let (mut x, grow) = (108.0, slow(self.open, 40));
+                for (r, c) in room.iter().zip(HUES) { if r.1 > 0 { let n = (424.0 * r.1 as f32 / all as f32).max(2.0) * grow; rect(s, x as i32, 90, (n as i32).max(1).min(532 - x as i32), 10, c); x += n; } }
+                let files = |k: usize, one: &str| format!("{} {one}{}", room[k].0, if room[k].0 > 1 { "S" } else { "" });
+                let kept = LIMITS[self.cfg.room as usize].0;
+                let list = [("IMAGES", files(0, "IMAGE"), weight(room[0].1), Some(HUES[0])), ("LIMITE DES IMAGES", "LES PLUS ANCIENNES PARTENT D'ABORD".into(), format!("< {kept} >"), None),
+                    ("MODS", files(1, "MOD"), weight(room[1].1), Some(HUES[1])), ("ETATS SAUVES", files(2, "ETAT"), weight(room[2].1), Some(HUES[2])), ("SAUVEGARDES DES JEUX", "JAMAIS EFFACEES PAR LE PROGRAMME".into(), weight(room[3].1), Some(HUES[3]))];
+                for (k, (name, more, value, hue)) in list.iter().enumerate() {
+                    let (y, on) = (112 + k as i32 * 42, k == *at);
+                    let sure = on && self.sure;
+                    round(s, 102, y, 436, 36, 6, if sure { RED } else if on { EDGE } else { PANEL });
+                    if let Some(c) = hue { round(s, 112, y + 10, 16, 16, 4, *c); }
+                    text(s, 140, y + 8, name, WHITE);
+                    let what = match k { _ if sure => "ENTREE POUR TOUT EFFACER, ELLES REVIENDRONT", 0 if on && room[0].0 > 0 => "ENTREE: TOUT EFFACER", 2 | 3 if on => "ENTREE: CHOISIR QUOI SUPPRIMER", _ => more };
+                    text(s, 140, y + 21, what, if on { WHITE } else { GREY });
+                    text(s, 528 - value.len() as i32 * 8, y + 8, value, if on { GOLD } else { PALE });
+                }
             }
             View::Folder { path, list, at } => {
                 let from = at.saturating_sub(6).min(list.len().saturating_sub(14));
@@ -1097,7 +1223,7 @@ mod tests {
         assert_eq!(press(&mut l, |i| i.ok = true), Order::Ask(entry("Kirby", 0), Ask::Mods));
         // Nothing to choose until the answer comes.
         assert_eq!(press(&mut l, |i| i.ok = true), Order::Nothing);
-        l.found(Ok(Mods { title: "t".into(), list: ["Autre.ips", "Kirby - Bleu.ips"].map(|p| mods::Item { name: p.into(), pick: Pick::Play(p.into()), picture: String::new() }).into() }));
+        l.found(Ok(Mods { title: "t".into(), list: ["Autre.ips", "Kirby - Bleu.ips"].map(|p| mods::Item { name: p.into(), pick: Pick::Play(p.into()), about: Default::default() }).into() }));
         press(&mut l, |i| i.down = true);
         let Order::Play(e, false) = press(&mut l, |i| i.ok = true) else { panic!() };
         assert_eq!((e.id().as_str(), &l.cfg.recents[..]), ("Kirby + Kirby - Bleu.gb", &["Kirby.gb".to_string()][..]));
@@ -1106,7 +1232,24 @@ mod tests {
         assert!(l.status.is_empty());
         open(&mut l); press(&mut l, |i| i.ok = true); l.found(Err("non".into()));
         assert_eq!(l.status, "non");
-        assert_eq!(press(&mut l, |i| i.back = true), Order::Quit);
+        // Back to the mods at hand, to the list, then out.
+        assert_eq!([0; 2].map(|_| press(&mut l, |i| i.back = true)), [Order::Nothing, Order::Quit]);
+    }
+
+    #[test]
+    fn deleting_is_asked_twice() {
+        let mut l = launcher();
+        let item = |n: &str| mods::Item { name: n.into(), pick: Pick::Delete(vec![]), about: Default::default() };
+        l.enter(Mods { title: "t".into(), list: vec![item("a"), item("b")] }, String::new());
+        let left = |l: &Launcher| match &l.view { View::Mods { page, .. } => page.list.len(), _ => 0 };
+        press(&mut l, |i| i.ok = true); press(&mut l, |i| i.down = true); press(&mut l, |i| i.ok = true);
+        assert_eq!(left(&l), 2);
+        press(&mut l, |i| i.ok = true); assert_eq!(left(&l), 1);
+        press(&mut l, |i| i.ok = true); assert_eq!(left(&l), 1);
+        press(&mut l, |i| i.ok = true); assert_eq!(left(&l), 0);
+        l.view = View::Disk { at: 0, room: [(1, 1); 4] };
+        assert_eq!([0; 2].map(|_| press(&mut l, |i| i.ok = true)), [Order::Nothing, Order::Tidy(0)]);
+        assert_eq!(press(&mut l, |i| i.back = true), Order::Tidy(250_000_000));
     }
 
     #[test]
@@ -1197,7 +1340,9 @@ mod tests {
         for k in 0..600 {
             let i = Input { ok: k % 7 == 0, down: k % 3 == 0, menu: k % 41 == 0, back: k % 23 == 0, right: k % 11 == 0, ..Default::default() };
             l.update(&i);
-            if k == 300 { l.view = View::Mods { page: Mods { title: "t".into(), list: (0..40).map(|_| mods::Item { name: "Mod".into(), pick: Pick::Ask(Ask::Mods), picture: "/a".into() }).collect() }, at: 0, picture: String::new() }; }
+            if k == 300 { l.view = View::Mods { page: Mods { title: "t".into(), list: (0..40).map(|_| mods::Item { name: "Mod".into(), pick: Pick::Ask(Ask::Files(1, String::new())), about: mods::About { picture: "/a".into(), text: "Un texte <b>\n\n".repeat(30) } }).collect() }, at: 0, picture: String::new(), back: None }; }
+            if k == 400 { l.view = View::Disk { at: 0, room: [(1, 1), (0, 0), (3, 1 << 40), (9, 9)] }; }
+            if k == 450 { l.view = View::Mods { page: Mods { title: "t".into(), list: vec![mods::Item { name: "m".into(), pick: Pick::Delete(vec![]), about: mods::About { picture: "/a".into(), text: "mot ".repeat(900) } }; 9] }, at: 0, picture: String::new(), back: None }; }
             l.draw(&mut s, Err("PAS\nD'APERCU"), &art);
             windows += (s.contains(&WHITE) && s.contains(&PANEL)) as u32;
         }
