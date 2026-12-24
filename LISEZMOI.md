@@ -74,3 +74,7 @@ appuie sur les boutons, repart des écrans les moins vus, et note dans `rapport.
 et lenteurs. Interrompu, il reprend où il en était. Il ne finit pas les jeux et ne juge ni l'image ni le son.
 
 Non géré : câble entre deux consoles, Super Game Boy, classements et mode « hardcore » de RetroAchievements.
+
+## Licence
+
+Logiciel libre, sous licence [GPL-3.0 ou ultérieure](LICENSE). Travaux repris : [LICENCES-TIERS.txt](LICENCES-TIERS.txt).
