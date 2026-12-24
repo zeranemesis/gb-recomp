@@ -1,6 +1,6 @@
 //! The Game Boy and the Game Boy Color around their processor: memory map, cartridges, picture, timer, and the clock that drives everything.
 //! The clock counts 8388608 a second: a dot of the picture takes 2, whatever the speed of the processor.
-use crate::{asm::Asm, gpu, jit::{Jit, MARKS}, psg::{self, Level, Psg}, sm83::{self, Bus, Cpu, Map, DOUBLE, STEP}};
+use crate::{asm::Asm, cheats::{self, Op, Patch}, gpu, jit::{Jit, MARKS}, psg::{self, Level, Psg}, sm83::{self, Bus, Cpu, Map, DOUBLE, STEP}};
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 
 // Places in `mem`.
@@ -53,6 +53,8 @@ pub struct Gb {
     /// The four shades of the layers and of both kinds of sprites, for games without colours.
     pub shades: [[u32; 4]; 3],
     pub keys: u16, odd: bool,
+    /// Cheat codes; and the bytes of the game that they replaced.
+    codes: Vec<Vec<Op>>, pub undo: Vec<(usize, u8)>,
     /// One instruction at a time, always: slower, to check the blocks against.
     pub step: bool,
     pub ahead: usize,
@@ -70,7 +72,7 @@ const LOGO: [u8; 8] = [0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B];
 
 impl Console {
     pub fn new(mut rom: Vec<u8>) -> Result<Console, String> {
-        if rom.len() < 0x150 { return Err("FICHIER TROP PETIT".into()); }
+        if rom.len() < 0x150 { return Err(crate::lang::tr("FICHIER TROP PETIT", "FILE TOO SMALL").into()); }
         rom.truncate(8 << 20);
         let kind = rom[0x147];
         let size = rom.len();
@@ -105,6 +107,8 @@ impl Console {
             (&raw mut (*p).level).write(Level::default());
             (&raw mut (*p).dots).write(vec![0; W * H]);
             (&raw mut (*p).colors).write(vec![0; 32768].try_into().unwrap());
+            (&raw mut (*p).codes).write(vec![]);
+            (&raw mut (*p).undo).write(vec![]);
             (&raw mut (*p).shades).write([[0xFFFFFF, 0xAAAAAA, 0x555555, 0]; 3]);
             let mut c = Console(p);
             c.mem[KEPT..CLOCK].fill(0xFF);
@@ -118,6 +122,7 @@ impl Console {
     /// Runs to the next vertical blank.
     pub fn frame(&mut self) {
         self.pcm.clear();
+        if !self.codes.is_empty() { let l = std::mem::take(&mut self.codes); cheats::run(&l, &mut **self); self.codes = l; }
         let new = self.keys as u32 & !self.io.pressed;
         self.io.pressed = self.keys as u32;
         if new != 0 { self.io.r[0x0F] |= 16; }
@@ -125,6 +130,23 @@ impl Console {
         let mut out = vec![];
         while self.io.frame == f { unsafe { run(self.0, &mut out); } }
         self.sound();
+    }
+}
+/// Above an address: what the code said of the bank, `80` and on for the cartridge, `90` and on for the console.
+impl cheats::Memory for Gb {
+    fn peek(&mut self, at: u32, _: u32) -> u32 { self.read(at & 0xFFFF) as u32 }
+    fn poke(&mut self, at: u32, v: u32, _: u32) {
+        let (kind, at, v) = (at as usize >> 16, at as usize & 0xFFFF, v as u8);
+        match at {
+            // Written even while the game keeps it locked.
+            0xA000..0xC000 => if self.room > 0 {
+                let bank = if kind >> 4 == 8 { kind & 15 } else { self.io.ram as usize & 15 };
+                let to = KEPT + (bank * 0x2000 + at - 0xA000) % self.room;
+                self.store(to, if self.chip == Chip::Mbc2 { v | 0xF0 } else { v });
+            },
+            0xD000..0xE000 if kind >> 4 == 9 && self.color => self.store(WRAM + (kind & 7).max(1) * 0x1000 + at - 0xD000, v),
+            _ => self.write(at as u32, v),
+        }
     }
 }
 fn seconds() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
@@ -217,6 +239,25 @@ impl Gb {
     pub fn rewritten(&mut self, at: usize) {
         if self.marks[at] != 0 && self.jit.changed(at as u32) { self.cpu.next = 0; }
         self.marks[at] = 0;
+    }
+
+    // ---- Cheat codes ----
+    /// Between two pictures: these codes, and no others.
+    pub fn cheat(&mut self, ops: Vec<Vec<Op>>, patches: &[Patch]) {
+        self.codes = ops;
+        if self.undo.is_empty() && patches.is_empty() { return; }
+        for (at, v) in std::mem::take(&mut self.undo).into_iter().rev() { self.rom[at] = v; }
+        for p in patches {
+            let from = if p.at < 0x4000 { 0..1 } else { 1..self.rom.len() >> 14 };
+            for bank in from {
+                let at = bank * 0x4000 + (p.at as usize & 0x3FFF);
+                if p.was.is_none_or(|w| w == self.rom[at]) { self.undo.push((at, self.rom[at])); self.rom[at] = p.to as u8; }
+            }
+        }
+        self.jit.flush();
+        self.marks.fill(0);
+        self.explore();
+        self.cpu.next = 0;
     }
 
     // ---- Cartridges ----

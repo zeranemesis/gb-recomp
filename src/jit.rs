@@ -1,7 +1,7 @@
 //! Native code in memory: where it lives, how blocks find each other, and what happens when the game rewrites its own code.
 //! Nothing is ever written to disk, and no instruction of a game is ever interpreted.
 use crate::asm::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::atomic::{AtomicUsize, Ordering::Relaxed}};
 
 /// Distance from a byte of the memory of a console to its mark: 1 where code was translated from.
 pub const MARKS: usize = 0x88000;
@@ -29,6 +29,17 @@ unsafe fn executable(size: usize) -> *mut u8 {
 #[cfg(not(windows))]
 unsafe fn give_back(p: *mut u8, size: usize) { extern "C" { fn munmap(at: *mut u8, size: usize) -> i32; } munmap(p, size); }
 
+/// The code that ran last and where its key is: for the report of a crash.
+static CODE_AT: AtomicUsize = AtomicUsize::new(0);
+static KEY_AT: AtomicUsize = AtomicUsize::new(0);
+/// How far in the native code of the game, if it is there.
+pub fn within(at: usize) -> Option<usize> { at.checked_sub(CODE_AT.load(Relaxed)).filter(|&k| k < CODE && CODE_AT.load(Relaxed) != 0) }
+/// The block being run, or the next one.
+pub fn key() -> Option<u32> { let at = KEY_AT.load(Relaxed); (at != 0).then(|| unsafe { (at as *const u32).read() }) }
+/// Fills the native code with an instruction that does not exist.
+#[cfg(test)]
+pub fn ruin(_: &mut crate::console::Console) { let at = CODE_AT.load(Relaxed) as *mut u8; for k in (0..1 << 16).step_by(2) { unsafe { at.add(k).cast::<u16>().write(0x0B0F); } } }
+
 /// Keys are addresses: one multiplication spreads them enough.
 #[derive(Default, Clone, Copy)]
 pub struct Mix(u64);
@@ -43,7 +54,7 @@ type Map<V> = HashMap<u32, V, std::hash::BuildHasherDefault<Mix>>;
 struct Loose { key: u32, at: u32, len: u32, live: bool }
 
 pub struct Jit {
-    code: *mut u8, pos: usize,
+    code: *mut u8, pos: usize, key_at: usize,
     /// End of the shared routines: what `flush` keeps.
     floor: usize,
     slots: Vec<usize>, map: Map<u32>, look: Vec<[u64; 2]>,
@@ -67,7 +78,7 @@ impl Jit {
     pub fn new(state: usize, machine: usize, map: usize, key: i32, cyc: i32, bit: u8) -> Jit {
         let code = unsafe { executable(CODE) };
         assert!(!code.is_null() && code as isize != -1, "memoire executable refusee par le systeme");
-        let mut j = Jit { code, pos: 0, floor: 0, slots: Vec::with_capacity(SLOTS), map: Map::default(), look: vec![[u64::MAX, 0]; LOOK], loose: vec![], near: Map::default(), old: Map::default(), back: vec![],
+        let mut j = Jit { code, pos: 0, key_at: state + key as usize, floor: 0, slots: Vec::with_capacity(SLOTS), map: Map::default(), look: vec![[u64::MAX, 0]; LOOK], loose: vec![], near: Map::default(), old: Map::default(), back: vec![],
             leave: 0, exit: 0, indirect: 0, enter: None, count: 0, bytes: 0, lone: false, bit };
         const KEPT: [u8; 8] = [RBX, RBP, RSI, RDI, R12, R13, R14, R15];
         let mut a = Asm::new(code as usize);
@@ -149,6 +160,8 @@ impl Jit {
     /// `mem` must be the memory of the console, marks included.
     pub unsafe fn run(&mut self, key: u32, mem: *mut u8, make: impl FnOnce(&mut Jit, &mut Asm) -> (Option<u32>, u32)) {
         let entry = self.get(key, mem, make);
+        CODE_AT.store(self.code as usize, Relaxed);
+        KEY_AT.store(self.key_at, Relaxed);
         self.enter.unwrap_unchecked()(entry);
     }
     /// # Safety
@@ -216,6 +229,6 @@ impl Jit {
     /// Forgets one block: it came from a place that may read otherwise next time.
     pub fn drop_key(&mut self, key: u32) { if let Some(&s) = self.map.get(&key) { self.slots[s as usize] = self.exit; self.look[rank(key)] = [u64::MAX, 0]; } }
 }
-impl Drop for Jit { fn drop(&mut self) { unsafe { give_back(self.code, CODE); } } }
+impl Drop for Jit { fn drop(&mut self) { if CODE_AT.load(Relaxed) == self.code as usize { CODE_AT.store(0, Relaxed); KEY_AT.store(0, Relaxed); } unsafe { give_back(self.code, CODE); } } }
 
 fn rank(key: u32) -> usize { ((key >> 13 ^ key) as usize) & (LOOK - 1) }

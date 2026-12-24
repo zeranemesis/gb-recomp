@@ -1,5 +1,5 @@
 //! The Game Boy Advance around its processor: memory map, registers, transfers, timers, cartridge, and the clock that drives everything.
-use crate::{arm::{self, Bus, Cpu, Fetch, Map, T}, asm::Asm, bios, gpu::{self, Memory, Screen, Turning}, jit::{Jit, MARKS}, music, psg::{self, Level, Psg}};
+use crate::{arm::{self, Bus, Cpu, Fetch, Map, T}, asm::Asm, bios, cheats::{self, Op, Patch}, gpu::{self, Memory, Screen, Turning}, jit::{Jit, MARKS}, music, psg::{self, Level, Psg}};
 use std::alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout};
 
 // Places in `mem`.
@@ -57,6 +57,8 @@ pub struct Gba {
     pub rom: Vec<u8>, bios: Vec<u8>, pub kept: Kept, clock: bool,
     pub jit: Jit, bus: Bus, pub screen: Screen, pub pcm: Vec<[i16; 2]>, level: Level,
     pub keys: u16, pub soft: bool, flush: bool, pub step: bool,
+    /// Cheat codes; and the bytes of the game that they replaced.
+    codes: Vec<Vec<Op>>, pub undo: Vec<(usize, u8)>,
     /// Inside `events`: a transfer to a register must not start it again.
     busy: bool,
     /// Place in `mem` of the last store that changed code.
@@ -79,7 +81,7 @@ fn find(rom: &[u8], what: &[u8]) -> bool { rom.chunks(4).any(|c| c == &what[..4]
 
 impl Console {
     pub fn new(mut rom: Vec<u8>) -> Result<Console, String> {
-        if rom.len() < 0xC0 { return Err("FICHIER TROP PETIT".into()); }
+        if rom.len() < 0xC0 { return Err(crate::lang::tr("FICHIER TROP PETIT", "FILE TOO SMALL").into()); }
         rom.truncate(32 << 20);
         let classic = rom[0xAC] == b'F' && rom.len() <= 4 << 20;
         let kept = if classic { Kept::Eeprom } else if find(&rom, b"EEPROM_V") { Kept::Eeprom } else if find(&rom, b"FLASH1M_V") { Kept::Flash128 } else if find(&rom, b"FLASH_V") || find(&rom, b"FLASH512_V") { Kept::Flash64 } else if find(&rom, b"SRAM_V") || find(&rom, b"SRAM_F_V") { Kept::Sram } else { Kept::None };
@@ -106,6 +108,8 @@ impl Console {
             (&raw mut (*p).clock).write(clock);
             (&raw mut (*p).screen).write(Screen::new());
             (&raw mut (*p).pcm).write(Vec::with_capacity(psg::ROOM));
+            (&raw mut (*p).codes).write(vec![]);
+            (&raw mut (*p).undo).write(vec![]);
             (&raw mut (*p).level).write(Level::default());
             let mut c = Console(p);
             c.mem[KEPT..KEPT + 0x20000].fill(0xFF);
@@ -118,6 +122,7 @@ impl Console {
     /// Runs to the next vertical blank.
     pub fn frame(&mut self) {
         self.pcm.clear();
+        if !self.codes.is_empty() { let l = std::mem::take(&mut self.codes); cheats::run(&l, &mut **self); self.codes = l; }
         let f = self.io.frame;
         let mut out = vec![];
         while self.io.frame == f { unsafe { run(self.0, &mut out); } }
@@ -125,7 +130,24 @@ impl Console {
     }
 }
 
+impl cheats::Memory for Gba {
+    fn peek(&mut self, at: u32, size: u32) -> u32 { self.read(at, size) }
+    fn poke(&mut self, at: u32, v: u32, size: u32) { self.write(at, v, size); }
+}
 impl Gba {
+    /// Between two pictures: these codes, and no others.
+    pub fn cheat(&mut self, ops: Vec<Vec<Op>>, patches: &[Patch]) {
+        self.codes = ops;
+        if self.undo.is_empty() && patches.is_empty() { return; }
+        for (at, v) in std::mem::take(&mut self.undo).into_iter().rev() { self.rom[at] = v; }
+        for (at, v) in patches.iter().flat_map(|p| [(p.at as usize, p.to as u8), (p.at as usize + 1, (p.to >> 8) as u8)]) {
+            if at < self.rom.len() { self.undo.push((at, self.rom[at])); self.rom[at] = v; }
+        }
+        self.jit.flush();
+        self.marks.fill(0);
+        self.explore();
+        self.cpu.next = 0;
+    }
     /// The console is turned off and on. What the cartridge keeps stays.
     pub fn reset(&mut self) {
         self.mem[..KEPT].fill(0);

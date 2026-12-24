@@ -1,9 +1,10 @@
 //! What the program keeps on the disk, all below one folder: how much it takes, and what can go.
-use crate::{mods::{self, About, Item, Page, Pick}, zip::KINDS};
+use crate::{lang::{english, tr, trf}, mods::{self, About, Item, Page, Pick}, zip::KINDS};
 use std::{fs, path::{Component, Path, PathBuf}, time::SystemTime};
 
 /// Most that the pictures may take, in millions of bytes.
-pub const LIMITS: [(&str, u64); 5] = [("100 MO", 100), ("250 MO", 250), ("500 MO", 500), ("1 GO", 1000), ("SANS LIMITE", u64::MAX / 1_000_000)];
+pub const LIMITS: [u64; 5] = [100, 250, 500, 1000, u64::MAX / 1_000_000];
+pub fn limit(k: u8) -> &'static str { [tr("100 MO", "100 MB"), tr("250 MO", "250 MB"), tr("500 MO", "500 MB"), tr("1 GO", "1 GB"), tr("SANS LIMITE", "NO LIMIT")][k as usize] }
 
 struct File { path: PathBuf, size: u64, when: SystemTime }
 /// Files of a folder, and of those right below.
@@ -27,8 +28,9 @@ pub fn room(home: &Path) -> Room {
     [sum(&images.iter().collect::<Vec<_>>()), (count, mods.iter().map(|f| f.size).sum()), sum(&states), sum(&saves)]
 }
 pub fn weight(n: u64) -> String {
-    let tenth = |unit: u64| { let v = n.div_ceil(unit / 10); format!("{},{}", v / 10, v % 10) };
-    if n < 1_000_000 { format!("{} KO", n.div_ceil(1000)) } else if n < 1_000_000_000 { format!("{} MO", tenth(1_000_000)) } else { format!("{} GO", tenth(1_000_000_000)) }
+    let tenth = |unit: u64| { let v = n.div_ceil(unit / 10); format!("{}{}{}", v / 10, tr(",", "."), v % 10) };
+    let o = if english() { 'B' } else { 'O' };
+    if n < 1_000_000 { format!("{} K{o}", n.div_ceil(1000)) } else if n < 1_000_000_000 { format!("{} M{o}", tenth(1_000_000)) } else { format!("{} G{o}", tenth(1_000_000_000)) }
 }
 
 /// Only what the program made and can do without: never a saved game, never a file elsewhere.
@@ -41,7 +43,7 @@ fn may_go(home: &Path, p: &Path) -> bool {
 }
 pub fn remove(home: &Path, list: &[PathBuf]) -> Result<(), String> {
     for p in list.iter().filter(|p| may_go(home, p)) {
-        match fs::remove_file(p) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("SUPPRESSION IMPOSSIBLE: {e}")), _ => {} }
+        match fs::remove_file(p) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(trf!("SUPPRESSION IMPOSSIBLE: {e}", "CANNOT DELETE: {e}")), _ => {} }
         // The folder of a game goes with its last mod: this refuses if anything is left.
         if let Some(d) = p.parent().filter(|d| d.parent() == Some(&home.join("mods"))) { let _ = fs::remove_dir(d); }
     }
@@ -74,14 +76,14 @@ pub fn mods(home: &Path, only: Option<&str>) -> Page {
         let note = f.path.with_extension("txt");
         let mut about = About::read(&note);
         if about.picture.is_empty() { about.picture = cover(&game); }
-        about.text = format!("POUR {game}\n\n{}", about.text);
+        about.text = trf!("POUR {game}\n\n{}", "FOR {game}\n\n{}", about.text);
         let size = f.size + fs::metadata(&note).map_or(0, |m| m.len());
         Some(Item { name: format!("{}  {}", weight(size), f.path.file_stem()?.to_string_lossy()), pick: Pick::Delete(vec![f.path.clone(), note]), about })
     }).collect();
-    Page { title: "SUPPRIMER DES MODS".into(), list }
+    Page { title: tr("SUPPRIMER DES MODS", "DELETE MODS").into(), list }
 }
 /// The states kept, game by game, the largest first.
-pub fn states(home: &Path) -> Page { Page { title: "SUPPRIMER DES ETATS SAUVES".into(), list: by_game(files(&home.join("sauvegardes"))) } }
+pub fn states(home: &Path) -> Page { Page { title: tr("SUPPRIMER DES ETATS SAUVES", "DELETE SAVED STATES").into(), list: by_game(files(&home.join("sauvegardes"))) } }
 fn by_game(files: Vec<File>) -> Vec<Item> {
     let mut games: std::collections::BTreeMap<String, (u64, Vec<PathBuf>)> = Default::default();
     // "Game (USA).gba.3.etat"
@@ -89,7 +91,7 @@ fn by_game(files: Vec<File>) -> Vec<Item> {
     let mut l: Vec<_> = games.into_iter().collect();
     l.sort_by_key(|g| std::cmp::Reverse(g.1.0));
     l.into_iter().map(|(id, (size, paths))| {
-        let text = format!("{id}\n\n{} ETAT{} SUR CE JEU.\n\nLA SAUVEGARDE DU JEU LUI-MEME RESTE.", paths.len(), if paths.len() > 1 { "S" } else { "" });
+        let text = trf!("{id}\n\n{} ETAT{} SUR CE JEU.\n\nLA SAUVEGARDE DU JEU LUI-MEME RESTE.", "{id}\n\n{} STATE{} OF THIS GAME.\n\nTHE SAVE OF THE GAME ITSELF STAYS.", paths.len(), if paths.len() > 1 { "S" } else { "" });
         Item { name: format!("{}  {id}", weight(size)), pick: Pick::Delete(paths), about: About { picture: cover(&id), text } }
     }).collect()
 }

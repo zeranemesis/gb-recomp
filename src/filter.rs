@@ -1,9 +1,9 @@
 //! From the dots of the console to the picture in the window: sharp dots, smooth edges (xBR), or the lines of a tube television.
 
-use crate::gpu::wide;
+use crate::{gpu::wide, lang::tr};
 use std::sync::{mpsc, OnceLock};
 
-pub const NAMES: [&str; 4] = ["PIXELS NETS", "LISSE (XBR)", "TELE CATHODIQUE", "ECRAN LCD"];
+pub fn names() -> [&'static str; 4] { [tr("PIXELS NETS", "SHARP PIXELS"), tr("LISSE (XBR)", "SMOOTH (XBR)"), tr("TELE CATHODIQUE", "TUBE TV"), tr("ECRAN LCD", "LCD SCREEN")] }
 const SMOOTH: u8 = 1;
 const TUBE: u8 = 2;
 const GRID: u8 = 3;

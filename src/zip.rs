@@ -1,4 +1,5 @@
 //! Finds games and reads them in memory: files, zips, and zips inside a zip. Nothing is ever extracted to the disk.
+use crate::lang::{tr, trf};
 use std::{fs::File, io::{Cursor, Read, Seek, SeekFrom}, path::{Path, PathBuf}};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -16,7 +17,7 @@ impl Entry {
     /// The game, with its mod.
     pub fn read(&self) -> Result<Vec<u8>, String> {
         let rom = self.place.read()?;
-        match &self.patch { None => Ok(rom), Some(p) => crate::mods::apply(&rom, &std::fs::read(p).map_err(|e| format!("LECTURE IMPOSSIBLE\n{e}"))?) }
+        match &self.patch { None => Ok(rom), Some(p) => crate::mods::apply(&rom, &std::fs::read(p).map_err(|e| trf!("LECTURE IMPOSSIBLE\n{e}", "CANNOT READ\n{e}"))?) }
     }
 }
 #[derive(Default, Clone)]
@@ -73,17 +74,17 @@ impl Library {
 
 impl Place {
     pub fn read(&self) -> Result<Vec<u8>, String> {
-        let bad = |e: std::io::Error| format!("LECTURE IMPOSSIBLE\n{e}");
+        let bad = |e: std::io::Error| trf!("LECTURE IMPOSSIBLE\n{e}", "CANNOT READ\n{e}");
         let data = match self {
             Place::File(p) => { let f = File::open(p).map_err(bad)?; let mut d = vec![]; f.take(MOST).read_to_end(&mut d).map_err(bad)?; d }
-            Place::Packed { archive, at, packed, size, method } => unpack(&mut File::open(archive).map_err(bad)?, (*at, *packed, *size, *method)).ok_or("ARCHIVE ILLISIBLE")?,
+            Place::Packed { archive, at, packed, size, method } => unpack(&mut File::open(archive).map_err(bad)?, (*at, *packed, *size, *method)).ok_or(tr("ARCHIVE ILLISIBLE", "ARCHIVE CANNOT BE READ"))?,
         };
         if !data.starts_with(b"PK\x03\x04") { return Ok(data); }
         // An archive inside the archive: its game, or its largest file.
         let mut inside = Cursor::new(data);
-        let list = list(&mut inside).ok_or("ARCHIVE ILLISIBLE")?;
-        let e = list.iter().max_by_key(|e| (GAMES.contains(&split(&e.0).1.as_str()), e.3)).ok_or("ARCHIVE VIDE")?;
-        unpack(&mut inside, (e.1, e.2, e.3, e.4)).ok_or("ARCHIVE ILLISIBLE".into())
+        let list = list(&mut inside).ok_or(tr("ARCHIVE ILLISIBLE", "ARCHIVE CANNOT BE READ"))?;
+        let e = list.iter().max_by_key(|e| (GAMES.contains(&split(&e.0).1.as_str()), e.3)).ok_or(tr("ARCHIVE VIDE", "EMPTY ARCHIVE"))?;
+        unpack(&mut inside, (e.1, e.2, e.3, e.4)).ok_or(tr("ARCHIVE ILLISIBLE", "ARCHIVE CANNOT BE READ").into())
     }
 }
 

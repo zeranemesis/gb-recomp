@@ -1,5 +1,5 @@
 //! Mods: patches laid over a game in memory, never on its file. Beside the game, in the folder of the mods, or from GameBanana.
-use crate::{disk::weight, ra::Json, zip::{self, Entry}};
+use crate::{disk::weight, lang::{tr, trf}, ra::Json, zip::{self, Entry}};
 use std::{fs, path::{Path, PathBuf}};
 
 // ---- Patches ----
@@ -15,16 +15,16 @@ fn crc(d: &[u8]) -> u32 {
 
 /// The game once changed by a patch.
 pub fn apply(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, String> {
-    if let Some(p) = patch.strip_prefix(b"PATCH") { return ips(rom, p).ok_or("PATCH ILLISIBLE".into()); }
+    if let Some(p) = patch.strip_prefix(b"PATCH") { return ips(rom, p).ok_or(tr("PATCH ILLISIBLE", "PATCH CANNOT BE READ").into()); }
     let beat = patch.starts_with(b"BPS1");
-    if !beat && !patch.starts_with(b"UPS1") || patch.len() < 16 { return Err("PATCH ILLISIBLE".into()); }
+    if !beat && !patch.starts_with(b"UPS1") || patch.len() < 16 { return Err(tr("PATCH ILLISIBLE", "PATCH CANNOT BE READ").into()); }
     // Both end with the sums of the game before, the game after, and the patch itself.
     let end = patch.len() - 12;
     let sum = |k: usize| patch[end + k * 4..].iter().take(4).rev().fold(0, |v, &b| v << 8 | b as u32);
-    if sum(2) != crc(&patch[..end + 8]) { return Err("PATCH ILLISIBLE".into()); }
-    if sum(0) != crc(rom) { return Err("CE PATCH EST POUR UNE AUTRE VERSION DU JEU".into()); }
+    if sum(2) != crc(&patch[..end + 8]) { return Err(tr("PATCH ILLISIBLE", "PATCH CANNOT BE READ").into()); }
+    if sum(0) != crc(rom) { return Err(tr("CE PATCH EST POUR UNE AUTRE VERSION DU JEU", "THIS PATCH IS FOR ANOTHER VERSION OF THE GAME").into()); }
     let p = &patch[4..end];
-    if beat { bps(rom, p) } else { ups(rom, p) }.filter(|o| crc(o) == sum(1)).ok_or("PATCH ILLISIBLE".into())
+    if beat { bps(rom, p) } else { ups(rom, p) }.filter(|o| crc(o) == sum(1)).ok_or(tr("PATCH ILLISIBLE", "PATCH CANNOT BE READ").into())
 }
 /// Places and what goes there; no sum to tell whether it is the right game.
 fn ips(rom: &[u8], mut p: &[u8]) -> Option<Vec<u8>> {
@@ -171,9 +171,9 @@ pub fn local(e: &Entry, dir: &Path) -> Page {
     let ours = !all.is_empty();
     all.extend(look(e.file().parent().unwrap_or(Path::new(""))).into_iter().filter(|p| stem(p).strip_prefix(e.name.as_str()).is_some_and(|r| r.is_empty() || r.starts_with(" - "))));
     let mut list: Vec<_> = all.into_iter().map(|p| Item { name: stem(&p), about: About::read(&p.with_extension("txt")), pick: Pick::Play(p) }).collect();
-    list.push(line("CHERCHER SUR GAMEBANANA", Pick::Ask(Ask::Mods), "LES MODS DE CE JEU, AVEC LEUR IMAGE ET LEUR DESCRIPTION."));
-    if ours { list.push(line("SUPPRIMER DES MODS...", Pick::Manage, "POUR FAIRE DE LA PLACE. LE JEU NE CHANGE PAS.")); }
-    Page { title: "JOUER AVEC UN MOD".into(), list }
+    list.push(line(tr("CHERCHER SUR GAMEBANANA", "SEARCH GAMEBANANA"), Pick::Ask(Ask::Mods), tr("LES MODS DE CE JEU, AVEC LEUR IMAGE ET LEUR DESCRIPTION.", "THE MODS OF THIS GAME, WITH THEIR PICTURE AND DESCRIPTION.")));
+    if ours { list.push(line(tr("SUPPRIMER DES MODS...", "DELETE MODS..."), Pick::Manage, tr("POUR FAIRE DE LA PLACE. LE JEU NE CHANGE PAS.", "TO MAKE ROOM. THE GAME DOES NOT CHANGE."))); }
+    Page { title: tr("JOUER AVEC UN MOD", "PLAY WITH A MOD").into(), list }
 }
 
 /// "Legend of Zelda, The - The Minish Cap (USA)" and "The Legend of Zelda: The Minish Cap" are the same game.
@@ -196,7 +196,7 @@ fn safe(name: &str) -> String { let t: String = name.chars().filter(|c| c.is_alp
 
 /// Runs away from the window: every step may take a while. `get`: a page of GameBanana.
 pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<u8>>) -> Result<Page, String> {
-    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d))).ok_or("GAMEBANANA NE REPOND PAS".to_string());
+    let api = |path: &str| get(&format!("/apiv11/{path}")).and_then(|d| Json::read(&String::from_utf8_lossy(&d))).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER").to_string());
     let picture = |r: &Json, size: &str| r.at("_aPreviewMedia").at("_aImages").list().first().and_then(|i| {
         let file = match i.at(size).text() { "" => i.at("_sFile").text(), f => f };
         Some(format!("{}/{file}", i.at("_sBaseUrl").text().strip_prefix("https://images.gamebanana.com")?))
@@ -217,12 +217,12 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
                     if last { break; }
                 }
             }
-            if list.is_empty() { return Err("AUCUN MOD DE CE JEU SUR GAMEBANANA".into()); }
-            Ok(Page { title: "MODS DE GAMEBANANA".into(), list: list.into_iter().map(|(n, id, picture)| Item { name: n.clone(), pick: Pick::Ask(Ask::Files(id, n)), about: About { picture, text: String::new() } }).collect() })
+            if list.is_empty() { return Err(tr("AUCUN MOD DE CE JEU SUR GAMEBANANA", "NO MOD OF THIS GAME ON GAMEBANANA").into()); }
+            Ok(Page { title: tr("MODS DE GAMEBANANA", "GAMEBANANA MODS").into(), list: list.into_iter().map(|(n, id, picture)| Item { name: n.clone(), pick: Pick::Ask(Ask::Files(id, n)), about: About { picture, text: String::new() } }).collect() })
         }
         Ask::Files(id, title) => {
             let page = api(&format!("Mod/{id}/ProfilePage"))?;
-            let text = format!("DE {}\n{} TELECHARGEMENTS, {} J'AIME\n\n{}", page.at("_aSubmitter").at("_sName").text(), page.at("_nDownloadCount").num(), page.at("_nLikeCount").num(), plain(page.at("_sText").text()));
+            let text = trf!("DE {}\n{} TELECHARGEMENTS, {} J'AIME\n\n{}", "BY {}\n{} DOWNLOADS, {} LIKES\n\n{}", page.at("_aSubmitter").at("_sName").text(), page.at("_nDownloadCount").num(), page.at("_nLikeCount").num(), plain(page.at("_sText").text()));
             let about = About { picture: picture(&page, "_sFile530"), text };
             // Only what the antivirus of the site found clean and that holds a patch: the contents are known before any download.
             let mut list: Vec<_> = page.at("_aFiles").list().iter().filter(|f| f.at("_sAvResult").text() == "clean").filter_map(|f| {
@@ -230,11 +230,11 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
                 let useful = is_patch(name) || name.to_ascii_lowercase().ends_with(".zip") && get(&format!("/apiv11/File/{id}/RawFileList")).is_some_and(|l| String::from_utf8_lossy(&l).lines().any(is_patch));
                 useful.then(|| Item { name: format!("{}  {name}", weight(f.at("_nFilesize").num() as u64)), pick: Pick::Ask(Ask::Install(id, title.clone(), name.into(), about.clone())), about: about.clone() })
             }).collect();
-            if list.is_empty() { list.push(Item { name: "PAS DE PATCH IPS, BPS, UPS".into(), pick: Pick::Back, about }); }
+            if list.is_empty() { list.push(Item { name: tr("PAS DE PATCH IPS, BPS, UPS", "NO IPS, BPS OR UPS PATCH").into(), pick: Pick::Back, about }); }
             Ok(Page { title, list })
         }
         Ask::Install(id, title, name, about) => {
-            let data = get(&format!("/dl/{id}")).ok_or("GAMEBANANA NE REPOND PAS")?;
+            let data = get(&format!("/dl/{id}")).ok_or(tr("GAMEBANANA NE REPOND PAS", "GAMEBANANA DOES NOT ANSWER"))?;
             let files = if is_patch(&name) { vec![(name, data)] } else { zip::files(data, is_patch).unwrap_or_default() };
             let to = dir.join(e.id());
             let mut n = 0;
@@ -247,12 +247,12 @@ pub fn answer(e: &Entry, dir: &Path, ask: Ask, get: &dyn Fn(&str) -> Option<Vec<
                 if let Err(e) = fs::create_dir_all(&to).and_then(|_| fs::write(&path, &d)) {
                     // A full disk: half a patch is of no use.
                     let _ = fs::remove_file(&path);
-                    return Err(format!("ECRITURE IMPOSSIBLE: {e}"));
+                    return Err(trf!("ECRITURE IMPOSSIBLE: {e}", "CANNOT WRITE: {e}"));
                 }
                 let _ = fs::write(path.with_extension("txt"), format!("{}\n{}", about.picture, about.text));
                 n += 1;
             }
-            if n == 0 { return Err("PAS DE PATCH DANS CE TELECHARGEMENT".into()); }
+            if n == 0 { return Err(tr("PAS DE PATCH DANS CE TELECHARGEMENT", "NO PATCH IN THIS DOWNLOAD").into()); }
             Ok(local(e, dir))
         }
     }

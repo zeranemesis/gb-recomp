@@ -9,8 +9,8 @@ const MOST: usize = 224;
 const LARGE: usize = 540;
 
 /// "Zelda II (USA) (Rev 1)": what games are compared by, then what is between brackets.
-fn title(name: &str) -> String { name[..name.find(" (").or(name.find(" [")).unwrap_or(name.len())].chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
-fn tags(name: &str) -> HashSet<&str> { name.split_once('(').map_or(Default::default(), |t| t.1.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect()) }
+pub fn title(name: &str) -> String { name[..name.find(" (").or(name.find(" [")).unwrap_or(name.len())].chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
+pub fn tags(name: &str) -> HashSet<&str> { name.split_once('(').map_or(Default::default(), |t| t.1.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).collect()) }
 /// The cover of a game, or of the same one sold elsewhere.
 fn best<'a>(shelf: &'a HashMap<String, Vec<String>>, game: &str) -> Option<&'a str> {
     let mine = tags(game);

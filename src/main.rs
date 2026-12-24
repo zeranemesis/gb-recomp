@@ -1,7 +1,7 @@
 //! gb-recomp: Game Boy, Color and Advance games turned into native code in memory, then run. No emulated processor, nothing of a game on the disk.
 #![windows_subsystem = "windows"]
 #![allow(function_casts_as_integer)]
-mod arm; mod art; mod asm; mod bios; mod console; mod disk; mod filter; mod gb; mod gba; mod gpu; mod image; mod jit; mod mods; mod music; mod net; mod psg; mod ra; mod sm83; mod tour; mod ui; mod win; mod zip;
+mod arm; mod art; mod asm; mod bios; mod cheats; mod console; mod crash; mod disk; mod filter; mod gb; mod gba; mod gpu; mod image; mod jit; mod lang; mod mods; mod music; mod net; mod pace; mod psg; mod ra; mod sm83; mod tour; mod ui; mod win; mod zip;
 #[cfg(test)] mod roms;
 
 /// Year, month, day, day of the week, hours, minutes, seconds.
@@ -48,6 +48,8 @@ fn bench(rom: &str, n: u32, out: &str) {
 fn main() {
     full_speed();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Without a window, whoever started the program reads what it says.
+    crash::watch(if args.first().is_some_and(|a| a.starts_with("--")) { None } else { Some(win::config_path().with_file_name(crash::NEW)) });
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--bench", rom, n, out] => bench(rom, n.parse().expect("nombre d'images"), out),
         ["--essai", dir, out] => tour::all(dir.as_ref(), out.as_ref(), 20000).expect("rapport"),

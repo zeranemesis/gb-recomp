@@ -1,10 +1,11 @@
 //! Minimal Win32 front end: no dependency, and nothing written to the disk but settings, saved games and states.
-use crate::{art::Art, console::{Console, Look, Rewind}, filter::{Filter, Source}, disk, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
+use crate::lang::{self, tr, trf};
+use crate::{art::Art, cheats, crash, pace::Pace, console::{Console, Look, Rewind}, filter::{Filter, Source}, disk, mods, net::{self, Ra}, ui::{self, Choice, Config, Game, Input, Launcher, Order, Pause, Screen}, zip::{Entry, Library, Place, KINDS}};
 use std::{sync::mpsc::{channel, Receiver}, ffi::c_void, io::Write as _, mem::size_of, path::{Path, PathBuf}, ptr::{null, null_mut}, os::windows::ffi::OsStrExt as _, time::{Duration, Instant}};
 
 const RATE: u32 = 48000;
 /// Most samples in a picture: `psg::ROOM` of them at the rate of the sound card.
-const ROOM: usize = (crate::psg::ROOM * RATE as usize).div_ceil(crate::psg::RATE as usize);
+const ROOM: usize = (crate::psg::ROOM * RATE as usize * 102).div_ceil(crate::psg::RATE as usize * 100);
 
 type Ptr = *const c_void;
 #[repr(C)]
@@ -168,10 +169,10 @@ const _: () = {
 };
 
 /// The only folder ever written to: settings, saved games.
-fn config_path() -> PathBuf {
+pub fn config_path() -> PathBuf {
     match std::env::var_os("APPDATA") { Some(d) => Path::new(&d).join("gb-recomp").join("reglages.txt"), None => "gb-recomp.txt".into() }
 }
-fn read_config() -> Config { Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()) }
+fn read_config() -> Config { let c = Config::read(&std::fs::read_to_string(config_path()).unwrap_or_default()); lang::set(c.english); c }
 fn write_config(c: &Config) {
     let p = config_path();
     if let Err(e) = write_whole(&p, c.write().as_bytes()) { eprintln!("Reglages non enregistres ({}): {e}", p.display()); }
@@ -221,6 +222,8 @@ fn room_left(dir: &Path) -> u64 {
     n
 }
 fn save_path(id: &str, kind: &str) -> PathBuf { config_path().with_file_name("sauvegardes").join(format!("{id}.{kind}")) }
+/// Cheat codes of a game, one on each line.
+fn cheats_path(id: &str) -> PathBuf { config_path().with_file_name("triches").join(format!("{id}.txt")) }
 fn state_path(id: &str, slot: usize) -> PathBuf { save_path(id, &format!("{}.etat", slot + 1)) }
 /// The place of the last state saved.
 fn latest(id: &str) -> Option<usize> {
@@ -243,10 +246,12 @@ fn slots(id: &str, size: (usize, usize)) -> ui::Slots {
 }
 
 /// From the rate of the consoles to the one of the sound card: each sample is the mean of the time it covers.
-struct Mixer { left: f32, sum: [f32; 2], out: Vec<[i16; 2]> }
+struct Mixer { left: f32, step: f32, sum: [f32; 2], out: Vec<[i16; 2]> }
 impl Mixer {
     const STEP: f32 = crate::psg::RATE as f32 / RATE as f32;
-    fn new() -> Mixer { Mixer { left: Self::STEP, sum: [0.0; 2], out: Vec::with_capacity(ROOM) } }
+    /// `more`: how much shorter the sound becomes, 0.01 for one hundredth.
+    fn press(&mut self, more: f32) { self.step = Self::STEP * (1.0 + more); }
+    fn new() -> Mixer { Mixer { left: Self::STEP, step: Self::STEP, sum: [0.0; 2], out: Vec::with_capacity(ROOM) } }
     fn run(&mut self, pcm: &[[i16; 2]]) {
         self.out.clear();
         for s in pcm {
@@ -254,8 +259,8 @@ impl Mixer {
             let mut more = 1.0;
             if self.left <= 1.0 {
                 more -= self.left;
-                self.out.push(std::array::from_fn(|k| ((self.sum[k] + s[k] * self.left) / Self::STEP) as i16));
-                (self.left, self.sum) = (Self::STEP, [0.0; 2]);
+                self.out.push(std::array::from_fn(|k| ((self.sum[k] + s[k] * self.left) / self.step) as i16));
+                (self.left, self.sum) = (self.step, [0.0; 2]);
             }
             for k in 0..2 { self.sum[k] += s[k] * more; }
             self.left -= more;
@@ -264,7 +269,7 @@ impl Mixer {
 }
 
 struct Window { hwnd: Ptr, dib: Dib, filter: Filter, kind: u8, sound: Sound, mixer: Mixer, /** Small sounds of the program, over the game. */ voice: Vec<[i16; 2]>,
-    pad: Pad, due: Instant, full: bool, place: [i32; 4], input: Input, held: u16, repeat: u32, keys: ui::Keys,
+    pad: Pad, due: Instant, pace: Pace, /** The player wants the beat of the screen; it is being followed. */ sync: bool, synced: bool, /** Sound waiting, on average. */ queue: f32, full: bool, place: [i32; 4], input: Input, held: u16, repeat: u32, keys: ui::Keys,
     /// Message shown over the picture, and for how many more.
     note: (String, u32),
     /// A state being saved or loaded.
@@ -280,7 +285,7 @@ impl Window {
         RegisterClassW(&WndClass { style: 3, proc, cls: 0, wnd: 0, inst: null(), icon: null(), cursor: LoadCursorW(null(), 32512 as Ptr), brush: null(), menu: null(), name: class.as_ptr() });
         let hwnd = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), 0x10CF_0000, 100, 100, 1296, 759, null(), null(), null(), null());
         assert!(!hwnd.is_null(), "fenetre refusee par Windows");
-        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, keys: [0; 10], note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")) }
+        Window { hwnd, dib, filter: Filter::default(), kind: 0, sound: Sound::open(), mixer: Mixer::new(), voice: vec![], pad: Pad::open(), due: Instant::now(), pace: Pace::start(hwnd), sync: false, synced: false, queue: 4.0, full: false, place: [0; 4], input: Input::default(), held: 0, repeat: 0, keys: [0; 10], note: (String::new(), 0), effect: None, ra: Ra::start(), art: Art::start(config_path().with_file_name("images")) }
     }
 
     /// Reads messages into `input`; false once the window is closed.
@@ -314,7 +319,7 @@ impl Window {
         // Keys left as they were follow their place on this keyboard.
         for (k, o) in self.keys.iter_mut().enumerate() { *o = if cfg.keys[k] != 0 { cfg.keys[k] } else { usual(ui::PLACES[k]) }; }
         self.pad.poll();
-        self.kind = cfg.filter;
+        (self.kind, self.sync) = (cfg.filter, cfg.sync);
         true
     }
 
@@ -391,6 +396,9 @@ impl Window {
 
     /// The sound of a picture, with the small sounds of the program over it.
     unsafe fn hear(&mut self, pcm: &[[i16; 2]], volume: u8) {
+        // At the beat of the screen the game is a little faster or slower than the sound card: the sound gives way, too little to be heard.
+        self.queue += (self.sound.queued() as f32 - self.queue) * 0.03;
+        self.mixer.press(if self.synced { ((self.queue - 4.0) * 0.005).clamp(-0.02, 0.02) } else { 0.0 });
         self.mixer.run(pcm);
         let n = self.voice.len().min(self.mixer.out.len());
         for (o, v) in self.mixer.out.iter_mut().zip(self.voice.drain(..n)) { for k in 0..2 { o[k] = o[k].saturating_add(v[k]); } }
@@ -399,6 +407,8 @@ impl Window {
     /// The game is stopped: only the small sounds.
     unsafe fn hush(&mut self, volume: u8) { if !self.voice.is_empty() { self.hear(&[[0; 2]; 1097], volume); } }
     fn wait(&mut self, period: Duration) {
+        self.synced = self.sync && self.pace.wait();
+        if self.synced { self.due = Instant::now(); return; }
         self.due += period;
         match self.due.checked_duration_since(Instant::now()) {
             Some(d) => std::thread::sleep(d),
@@ -418,7 +428,9 @@ fn open(e: &Entry) -> Result<Console, String> { Console::new(e.read()?) }
 /// A game fills the screen; the launcher then finds its window as it was.
 unsafe fn play_full(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, resume: bool) -> bool {
     let before = std::mem::replace(&mut cfg.full, true);
+    crash::playing(&e.id());
     let stay = play(w, cfg, c, e, from_launcher, resume);
+    crash::playing("");
     cfg.full = before;
     write_config(cfg);
     stay
@@ -428,7 +440,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     // A mod does not start from the save of the game: its own may be beside it.
     let mut battery = Battery::open(c, save_path(id, "sav"), e.patch.as_deref().unwrap_or(e.file()));
     let title = e.mod_name().unwrap_or(e.name.clone());
-    if !battery.on { w.say("SAUVEGARDE ILLISIBLE, NON REMPLACEE"); }
+    if !battery.on { w.say(tr("SAUVEGARDE ILLISIBLE, NON REMPLACEE", "SAVE CANNOT BE READ, NOT REPLACED")); }
     let (mut past, mut count, mut now) = (Rewind::default(), 0u32, vec![]);
     // The place that F5 and F7 use: the last one saved, loaded or chosen.
     let mut slot = latest(id).unwrap_or(0);
@@ -437,7 +449,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         let mut d = c.save();
         let s = c.source();
         for j in 0..s.h { for i in 0..s.w { d.extend(&s.small(i, j, s.w, s.h).to_le_bytes()[..3]); } }
-        if write_whole(&state_path(id, slot), &d).is_err() { return w.say("ETAT NON SAUVE"); }
+        if write_whole(&state_path(id, slot), &d).is_err() { return w.say(tr("ETAT NON SAUVE", "STATE NOT SAVED")); }
         w.effect = Some(ui::Effect::saved(slot, w.shot(&c.source())));
         w.voice = ui::chime(true, RATE);
     };
@@ -454,11 +466,19 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
                 w.ra.book.restart();
             }
             Ok((_, Err(why))) => w.say(why),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => w.say("AUCUN ETAT SAUVE"),
-            Err(_) => w.say("ETAT ILLISIBLE"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => w.say(tr("AUCUN ETAT SAUVE", "NO SAVED STATE")),
+            Err(_) => w.say(tr("ETAT ILLISIBLE", "STATE CANNOT BE READ")),
         }
     };
-    let look = |cfg: &Config| Look { fine: ui::HD[cfg.hd as usize].1, tint: cfg.tint as u8, shades: ui::SHADES[cfg.shades as usize].1, soft: cfg.soft };
+    // A mod has the codes of its game until it has its own.
+    let of = Entry { patch: None, ..e.clone() }.id();
+    let mut codes = cheats::read(&String::from_utf8_lossy(&std::fs::read(cheats_path(id)).or_else(|_| std::fs::read(cheats_path(&of))).unwrap_or_default()));
+    c.cheat(&codes);
+    let on = codes.iter().filter(|c| c.on).count();
+    if on > 0 { w.say(&trf!("CODES DE TRICHE ACTIFS: {on}", "CHEAT CODES ON: {on}")); }
+    // Where the collection of codes answers.
+    let mut found: Option<Receiver<Result<Vec<cheats::Cheat>, String>>> = None;
+    let look = |cfg: &Config| Look { fine: ui::HD[cfg.hd as usize], tint: cfg.tint as u8, shades: ui::SHADES[cfg.shades as usize].1, soft: cfg.soft };
     let mut looks = look(cfg);
     c.look(&looks);
     w.effect = None;
@@ -474,7 +494,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         if !w.poll(cfg) { break false; }
         tick = tick.wrapping_add(1);
         // Every five seconds.
-        if tick % 300 == 0 && !battery.keep(c) { w.say("SAUVEGARDE IMPOSSIBLE"); }
+        if tick % 300 == 0 && !battery.keep(c) { w.say(tr("SAUVEGARDE IMPOSSIBLE", "CANNOT SAVE")); }
         if let Some(t) = w.ra.poll(cfg, Some(e)) { w.say(&t); }
         // Pictures of the achievements just won, or being read.
         let mut wanted: Vec<String> = w.ra.toasts.iter().map(|t| t.badge.clone()).collect();
@@ -483,7 +503,13 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         if let Some(p) = &mut pause {
             stale = 0xFFFF;
             w.pad_input();
+            if let Some(Ok(r)) = found.as_ref().map(|f| f.try_recv()) { found = None; p.found(r); }
             let choice = p.update(&w.input, cfg, &w.ra.book);
+            if p.cheats != codes {
+                codes = p.cheats.clone();
+                c.cheat(&codes);
+                if write_whole(&cheats_path(id), cheats::write(&codes).as_bytes()).is_err() { w.say(tr("CODES NON ENREGISTRES", "CODES NOT SAVED")); }
+            }
             let wide = size.0 * ui::H / size.1;
             screen.fill(0);
             ui::picture(&mut screen, &c.source(), ((ui::W - wide) / 2, 0, wide, ui::H), true);
@@ -494,6 +520,11 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
             w.kind = cfg.filter;
             match choice {
                 Choice::Stay => {}
+                Choice::Find => {
+                    let ((to, from), (kind, name)) = (channel(), (if size.0 == 240 { 2 } else { (e.kind as usize).min(1) }, e.name.clone()));
+                    std::thread::spawn(move || { let _ = to.send(cheats::find(kind, &name, &config_path().with_file_name("triches"), &|host, path| net::ask(host, path, None))); });
+                    found = Some(from);
+                }
                 Choice::Resume => pause = None,
                 Choice::Save(k) => { slot = k; save(w, c, k); pause = None; }
                 Choice::Load(k) => { slot = k; load(w, c, k); pause = None; }
@@ -522,7 +553,7 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
         let (back, fast) = (held(0x08, w.pad.pull[0]), held(0x09, w.pad.pull[1]));
         // Escape, or Select and Start together on the pad.
         let both = w.pad.now & (SELECT | START) == SELECT | START;
-        if w.input.back || both && !combo { w.held = w.pad.now; w.effect = None; pause = Some(Pause::new(from_launcher, slots(id, size), slot)); }
+        if w.input.back || both && !combo { w.held = w.pad.now; w.effect = None; pause = Some(Pause::new(from_launcher, slots(id, size), slot, codes.clone(), size.0 == 240)); }
         combo = both;
         let keys = b & !stale;
         // Three times faster than it was played.
@@ -567,7 +598,7 @@ pub fn direct(path: &Path) {
     }
 }
 fn start(path: &Path) -> Result<(), String> {
-    if !path.exists() { return Err(format!("FICHIER ABSENT\n{}", path.display())); }
+    if !path.exists() { return Err(trf!("FICHIER ABSENT\n{}", "FILE NOT FOUND\n{}", path.display())); }
     let kind = path.extension().unwrap_or_default().to_string_lossy().to_uppercase();
     let e = if path.is_file() && kind != "ZIP" {
         Entry { name: path.file_stem().unwrap_or_default().to_string_lossy().into(), kind: KINDS.iter().position(|k| *k == kind).unwrap_or(0) as u8, place: Place::File(path.into()), patch: None }
@@ -575,7 +606,7 @@ fn start(path: &Path) -> Result<(), String> {
         let mut l = Library::scan(path);
         // A folder, or several games: to be chosen.
         if path.is_dir() || l.games.len() > 1 { launcher(Some(path)); return Ok(()); }
-        l.games.pop().ok_or("AUCUN JEU ICI")?
+        l.games.pop().ok_or(tr("AUCUN JEU ICI", "NO GAMES HERE"))?
     };
     let mut c = open(&e)?;
     let mut cfg = read_config();
@@ -595,6 +626,7 @@ pub fn launcher(dir: Option<&Path>) {
     let list = games(&cfg.dir);
     let mut l = Launcher::new(cfg, list);
     l.home = config_path().parent().unwrap_or(Path::new("")).into();
+    if let Some(p) = crash::left(&l.home) { l.status = trf!("LE PROGRAMME S'EST ARRETE LA DERNIERE FOIS. RAPPORT: {}", "THE PROGRAM STOPPED LAST TIME. REPORT: {}", p.display()); }
     let tidy = |home: &Path, most: u64| { let home = home.to_owned(); std::thread::spawn(move || disk::tidy(&home, most)); };
     tidy(&l.home, l.cfg.most());
     // Where the last question to GameBanana is answered: older ones no longer matter.
@@ -606,7 +638,7 @@ pub fn launcher(dir: Option<&Path>) {
         let mut resumed = false;
         while w.poll(&mut l.cfg) {
             w.pad_input();
-            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == "CONNECTE" { l.cfg.said = "CONNEXION REUSSIE".into(); write_config(&l.cfg); }
+            if w.ra.poll(&mut l.cfg, None).is_some() || l.cfg.said == tr("CONNECTE", "CONNECTED") { l.cfg.said = tr("CONNEXION REUSSIE", "CONNECTED TO THE ACCOUNT").into(); write_config(&l.cfg); }
             let input = std::mem::take(&mut w.input);
             match l.update(&input) {
                 Order::Nothing => {}
