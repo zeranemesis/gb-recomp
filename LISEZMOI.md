@@ -6,7 +6,7 @@ Un seul programme, sans installation : `target/release/gb-recomp.exe`.
 - Double-clic : le lanceur. Choisir le dossier des jeux (`.gb`, `.gbc`, `.gba`, `.zip`, et zip dans un zip) : rien n'est extrait.
 - Ou déposer un jeu, un zip ou un dossier sur le programme.
 - Échap : menu, réglages, touches. F5 / F7 : sauver / charger l'état (6 emplacements avec leur image, à choisir dans le menu).
-  Tab : accéléré. Retour arrière : remonter le temps. F11 : plein écran.
+  Tab : accéléré. Retour arrière : remonter le temps. Les jeux s'ouvrent en plein écran ; F11 pour en sortir ou y revenir.
 - Manettes Xbox et autres : gâchettes pour accélérer et remonter le temps, Select + Start pour le menu.
 - Une sauvegarde `.sav` ou `.srm` à côté du jeu est reprise la première fois ; elle n'est jamais modifiée.
 

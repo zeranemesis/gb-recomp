@@ -415,6 +415,14 @@ const TICK: Duration = Duration::from_nanos(16_742_706);
 fn open(e: &Entry) -> Result<Console, String> { Console::new(e.read()?) }
 
 /// Plays until the user leaves; false if the window was closed.
+/// A game fills the screen; the launcher then finds its window as it was.
+unsafe fn play_full(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, resume: bool) -> bool {
+    let before = std::mem::replace(&mut cfg.full, true);
+    let stay = play(w, cfg, c, e, from_launcher, resume);
+    cfg.full = before;
+    write_config(cfg);
+    stay
+}
 unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, from_launcher: bool, resume: bool) -> bool {
     let id = &e.id();
     // A mod does not start from the save of the game: its own may be beside it.
@@ -548,7 +556,6 @@ unsafe fn play(w: &mut Window, cfg: &mut Config, c: &mut Console, e: &Entry, fro
     // The second call waits for the first, and tries again if it failed.
     battery.keep(c);
     if !battery.keep(c) && !battery.keep(c) { eprintln!("Sauvegarde impossible ({})", battery.path.display()); }
-    write_config(cfg);
     open
 }
 
@@ -574,7 +581,7 @@ fn start(path: &Path) -> Result<(), String> {
     let mut cfg = read_config();
     unsafe {
         let mut w = Window::open(&e.name);
-        play(&mut w, &mut cfg, &mut c, &e, false, false);
+        play_full(&mut w, &mut cfg, &mut c, &e, false, false);
         DestroyWindow(w.hwnd);
     }
     Ok(())
@@ -615,7 +622,7 @@ pub fn launcher(dir: Option<&Path>) {
                     preview = None;
                     write_config(&l.cfg);
                     match open(&e) {
-                        Ok(mut c) => { l.status.clear(); if !play(&mut w, &mut l.cfg, &mut c, &e, true, resume) { break; } }
+                        Ok(mut c) => { l.status.clear(); if !play_full(&mut w, &mut l.cfg, &mut c, &e, true, resume) { break; } }
                         Err(why) => l.status = why.replace('\n', " "),
                     }
                     w.due = Instant::now();
